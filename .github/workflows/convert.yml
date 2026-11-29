@@ -27,10 +27,11 @@ jobs:
           - os: macos-latest
     env:
       # The checked-out tree is a Git repository, and the app refuses to write
-      # an addon into one unless it is inside the private data folder. Both
-      # paths therefore live outside $GITHUB_WORKSPACE; the artifacts below
-      # read from them by absolute path.
-      E2E_HOME: ${{ github.workspace }}/../e2e-${{ matrix.os }}
+      # an addon into one unless it is inside the private data folder. The
+      # results therefore live outside $GITHUB_WORKSPACE, under the runner's
+      # temp directory: an absolute path with no '..' segment, which Windows
+      # tools such as icacls handle.
+      E2E_HOME: ${{ runner.temp }}/e2e
     steps:
       - uses: actions/checkout@v4
         with:
