@@ -509,9 +509,12 @@ fn windows_user_sid() -> Result<String, String> {
         return Err("could not determine the current Windows user SID".into());
     }
     let text = String::from_utf8_lossy(&output.stdout);
+    // `whoami /user /fo csv /nh` prints "<user>","<sid>" — the SID is the second
+    // column, so every field must be considered. Reading only the first cell
+    // meant the lookup never matched and every Windows run failed here.
     let sid = text
         .lines()
-        .filter_map(|line| line.split(',').next())
+        .flat_map(|line| line.split(','))
         .map(str::trim)
         .map(|value| value.trim_matches('"'))
         .find(|value| value.starts_with("S-1-"))
