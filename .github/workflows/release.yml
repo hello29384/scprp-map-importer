@@ -105,7 +105,7 @@ jobs:
           mkdir -p dist
           cp artifacts/bot-linux-amd64 artifacts/bot-windows-amd64.exe dist/
           ls -l dist/
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           # Tkinter ships with the official Windows build. These tools only
           # build the bundle and are not shipped, so ci.yml's hash-pinned
