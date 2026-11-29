@@ -66,6 +66,17 @@ jobs:
           # One part in, one part out, and no warnings: the conversion did work
           # rather than falling back to an empty map.
           grep -q '"exportedParts":1' "$E2E_HOME/convert.json"
+          # Reading the map back is a second process, which is what the desktop
+          # app does on every start. Prove it works before the server tries.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "--- ACL after conversion ---"
+            icacls "$(cygpath -w "$E2E_HOME/data")" || true
+            icacls "$(cygpath -w "$E2E_HOME/data/maps")" || true
+            icacls "$(cygpath -w "$E2E_HOME/data/maps/d33b3fee9c93")" || true
+            echo "--- readable? ---"
+            ls -la "$E2E_HOME/data/maps/d33b3fee9c93" || true
+            echo "--- end probe ---"
+          fi
 
       # Reading a map back is a different process from writing it. The desktop
       # app does exactly this every start, so the existing data folder must be
