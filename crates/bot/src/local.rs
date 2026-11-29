@@ -316,6 +316,10 @@ pub async fn convert(args: &[String]) -> Result<(), String> {
             return Err(error);
         }
     };
+    // Securing happens after the map is written, so the descriptor covers the
+    // files the converter just created rather than only the empty folder.
+    #[cfg(windows)]
+    seal_private_dir(&args.data_dir).await?;
     print_result(json!({
         "event": "converted",
         "map": ready_map(&meta),
@@ -642,18 +646,25 @@ async fn prepare_private_dir(path: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        // On Windows the ACL is tightened after the `.gitignore` exists: the
-        // restricted descriptor strips the inherited entry that lets the
-        // creating user write inside the directory, so securing first makes
-        // the write below fail with "Access is denied".
-        let ignore = path.join(".gitignore");
-        write_private_ignore(&ignore).await?;
-        secure_windows_path(path.to_path_buf(), true).await?;
+        // On Windows the ACL is tightened once, after the folder and its
+        // ignore file exist. Securing first stripped the inherited entry that
+        // lets the current user create files inside, and a later recursive
+        // secure left subdirectories the converter had just made readable
+        // only through inheritance it had removed.
+        write_private_ignore(&path.join(".gitignore")).await?;
     }
     #[cfg(not(windows))]
     write_private_ignore(&path.join(".gitignore")).await?;
     reject_tracked_data(path).await?;
     Ok(())
+}
+
+/// Grant the current user full control of a data folder that already holds its
+/// contents. Called once the folder is populated, so the descriptor applied
+/// covers every file and subdirectory the converter wrote.
+#[cfg(windows)]
+pub(crate) async fn seal_private_dir(path: &Path) -> Result<(), String> {
+    secure_windows_path(path.to_path_buf(), true).await
 }
 
 /// The `.gitignore` that keeps a data folder out of any enclosing repository.

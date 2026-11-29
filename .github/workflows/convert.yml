@@ -25,6 +25,12 @@ jobs:
           - os: ubuntu-latest
           - os: windows-latest
           - os: macos-latest
+    env:
+      # The checked-out tree is a Git repository, and the app refuses to write
+      # an addon into one unless it is inside the private data folder. Both
+      # paths therefore live outside $GITHUB_WORKSPACE; the artifacts below
+      # read from them by absolute path.
+      E2E_HOME: ${{ github.workspace }}/../e2e-${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,8 +46,8 @@ jobs:
       - name: Write a test map
         shell: bash
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/e2e"
-          cat > "$GITHUB_WORKSPACE/e2e/map.rbxlx" <<'XML'
+          mkdir -p "$E2E_HOME"
+          cat > "$E2E_HOME/map.rbxlx" <<'XML'
           <roblox version="4"><Item class="Folder" referent="F"><Properties><string name="Name">Map</string></Properties><Item class="Part" referent="P"><Properties><string name="Name">TestPart</string><CoordinateFrame name="CFrame"><X>0</X><Y>0</Y><Z>0</Z></CoordinateFrame><Vector3 name="size"><X>4</X><Y>4</Y><Z>4</Z></Vector3></Properties></Item></Item></roblox>
           XML
 
@@ -54,12 +60,12 @@ jobs:
           echo "bot: $BOT"
           "$BOT" --build-info
           "$BOT" local-convert \
-            --input "$GITHUB_WORKSPACE/e2e/map.rbxlx" \
-            --data-dir "$GITHUB_WORKSPACE/e2e/data" \
-            | tee "$GITHUB_WORKSPACE/e2e/convert.json"
+            --input "$E2E_HOME/map.rbxlx" \
+            --data-dir "$E2E_HOME/data" \
+            | tee "$E2E_HOME/convert.json"
           # One part in, one part out, and no warnings: the conversion did work
           # rather than falling back to an empty map.
-          grep -q '"exportedParts":1' "$GITHUB_WORKSPACE/e2e/convert.json"
+          grep -q '"exportedParts":1' "$E2E_HOME/convert.json"
 
       - name: Produce the addon a user pastes into SCP:RP
         shell: bash
@@ -67,7 +73,7 @@ jobs:
           set -uo pipefail
           BOT="$GITHUB_WORKSPACE/target/release/bot"
           [ -f "${BOT}.exe" ] && BOT="${BOT}.exe"
-          ADDON="$GITHUB_WORKSPACE/e2e/addon.lua"
+          ADDON="$E2E_HOME/addon.lua"
           # local-serve writes the addon before it starts serving, then runs
           # until stopped. Waiting for the file and killing the process is what
           # the desktop app does in reverse; it avoids depending on `timeout`,
@@ -75,11 +81,11 @@ jobs:
           # --bind 127.0.0.1:0 lets the OS pick a free port, so a runner that
           # already holds 8787 cannot collide.
           "$BOT" local-serve \
-            --data-dir "$GITHUB_WORKSPACE/e2e/data" \
+            --data-dir "$E2E_HOME/data" \
             --public-url https://example.test \
             --addon-output "$ADDON" \
             --bind 127.0.0.1:0 \
-            > "$GITHUB_WORKSPACE/e2e/serve.json" 2>&1 &
+            > "$E2E_HOME/serve.json" 2>&1 &
           SERVE_PID=$!
           for _ in $(seq 1 120); do
             [ -s "$ADDON" ] && break
@@ -88,16 +94,16 @@ jobs:
           kill "$SERVE_PID" 2>/dev/null || true
           wait "$SERVE_PID" 2>/dev/null || true
           echo "--- server output ---"
-          cat "$GITHUB_WORKSPACE/e2e/serve.json"
+          cat "$E2E_HOME/serve.json"
           # A failed conversion must fail the job here, not at the file check
           # with a confusing message.
-          grep -q '"event":"ready"' "$GITHUB_WORKSPACE/e2e/serve.json"
+          grep -q '"event":"ready"' "$E2E_HOME/serve.json"
 
       - name: Check the addon is real
         shell: bash
         run: |
           set -euo pipefail
-          ADDON="$GITHUB_WORKSPACE/e2e/addon.lua"
+          ADDON="$E2E_HOME/addon.lua"
           test -s "$ADDON"
           LINES="$(wc -l < "$ADDON")"
           echo "addon lines: $LINES"
@@ -114,7 +120,7 @@ jobs:
         with:
           name: addon-${{ matrix.os }}
           path: |
-            e2e/addon.lua
-            e2e/convert.json
-            e2e/serve.json
+            ${{ env.E2E_HOME }}/addon.lua
+            ${{ env.E2E_HOME }}/convert.json
+            ${{ env.E2E_HOME }}/serve.json
           if-no-files-found: warn
