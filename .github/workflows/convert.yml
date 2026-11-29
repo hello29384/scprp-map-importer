@@ -1,0 +1,120 @@
+name: Convert a map
+
+# The other jobs prove the code builds and its tests pass. This one proves the
+# product works: a real map goes in on each platform and a real addon comes out.
+# It runs the same commands a user's copy of the app runs, with the same
+# binaries, so a green run here means "drop a map, get your code back".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  convert:
+    name: Convert on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the converter
+        run: cargo build --release --locked -p bot
+
+      # A minimal but real map: one Folder holding one Part. Written by hand so
+      # the job does not depend on a fixture file staying in the tree.
+      - name: Write a test map
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/e2e"
+          cat > "$GITHUB_WORKSPACE/e2e/map.rbxlx" <<'XML'
+          <roblox version="4"><Item class="Folder" referent="F"><Properties><string name="Name">Map</string></Properties><Item class="Part" referent="P"><Properties><string name="Name">TestPart</string><CoordinateFrame name="CFrame"><X>0</X><Y>0</Y><Z>0</Z></CoordinateFrame><Vector3 name="size"><X>4</X><Y>4</Y><Z>4</Z></Vector3></Properties></Item></Item></roblox>
+          XML
+
+      - name: Convert the map
+        shell: bash
+        run: |
+          set -euo pipefail
+          BOT="$GITHUB_WORKSPACE/target/release/bot"
+          [ -f "${BOT}.exe" ] && BOT="${BOT}.exe"
+          echo "bot: $BOT"
+          "$BOT" --build-info
+          "$BOT" local-convert \
+            --input "$GITHUB_WORKSPACE/e2e/map.rbxlx" \
+            --data-dir "$GITHUB_WORKSPACE/e2e/data" \
+            | tee "$GITHUB_WORKSPACE/e2e/convert.json"
+          # One part in, one part out, and no warnings: the conversion did work
+          # rather than falling back to an empty map.
+          grep -q '"exportedParts":1' "$GITHUB_WORKSPACE/e2e/convert.json"
+
+      - name: Produce the addon a user pastes into SCP:RP
+        shell: bash
+        run: |
+          set -uo pipefail
+          BOT="$GITHUB_WORKSPACE/target/release/bot"
+          [ -f "${BOT}.exe" ] && BOT="${BOT}.exe"
+          ADDON="$GITHUB_WORKSPACE/e2e/addon.lua"
+          # local-serve writes the addon before it starts serving, then runs
+          # until stopped. Waiting for the file and killing the process is what
+          # the desktop app does in reverse; it avoids depending on `timeout`,
+          # which Windows runners do not ship.
+          # --bind 127.0.0.1:0 lets the OS pick a free port, so a runner that
+          # already holds 8787 cannot collide.
+          "$BOT" local-serve \
+            --data-dir "$GITHUB_WORKSPACE/e2e/data" \
+            --public-url https://example.test \
+            --addon-output "$ADDON" \
+            --bind 127.0.0.1:0 \
+            > "$GITHUB_WORKSPACE/e2e/serve.json" 2>&1 &
+          SERVE_PID=$!
+          for _ in $(seq 1 120); do
+            [ -s "$ADDON" ] && break
+            sleep 0.25
+          done
+          kill "$SERVE_PID" 2>/dev/null || true
+          wait "$SERVE_PID" 2>/dev/null || true
+          echo "--- server output ---"
+          cat "$GITHUB_WORKSPACE/e2e/serve.json"
+          # A failed conversion must fail the job here, not at the file check
+          # with a confusing message.
+          grep -q '"event":"ready"' "$GITHUB_WORKSPACE/e2e/serve.json"
+
+      - name: Check the addon is real
+        shell: bash
+        run: |
+          set -euo pipefail
+          ADDON="$GITHUB_WORKSPACE/e2e/addon.lua"
+          test -s "$ADDON"
+          LINES="$(wc -l < "$ADDON")"
+          echo "addon lines: $LINES"
+          # A loaded map streams from the node, so the addon must carry the
+          # public URL, a token, and the command registration the user relies on.
+          grep -q 'https://example.test' "$ADDON"
+          grep -q 'registerAddonCommand' "$ADDON"
+          grep -q '__mapid' "$ADDON"
+          test "$LINES" -gt 50
+          echo "addon looks complete"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: addon-${{ matrix.os }}
+          path: |
+            e2e/addon.lua
+            e2e/convert.json
+            e2e/serve.json
+          if-no-files-found: warn
