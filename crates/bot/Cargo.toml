@@ -1,0 +1,37 @@
+[package]
+name = "bot"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "HTTP API and Discord bot that converts uploaded SCP:RP maps and serves them to the generated addon"
+
+[dependencies]
+rbx-map = { path = "../rbx-map" }
+lua-obfuscate = { path = "../lua-obfuscate" }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "http", "builder", "cache", "utils"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs", "sync"] }
+axum = "0.7"
+dotenvy = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+rand = "0.8"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "multipart"] }
+url = "2"
+rayon = "1"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
+# Overwrites the Roblox API key buffer in place when it is dropped. Pinned to
+# the version rustls already resolves, so the tree gains no new package.
+zeroize = "=1.9.0"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+# The API key buffer is only observable in tests through allocation-reuse
+# probes, so they are the one place in this crate that uses `unsafe`.
+zeroize = { version = "=1.9.0", features = ["alloc"] }

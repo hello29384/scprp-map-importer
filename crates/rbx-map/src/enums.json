@@ -1,0 +1,126 @@
+{
+  "Material": {
+    "256": "Plastic",
+    "272": "SmoothPlastic",
+    "288": "Neon",
+    "512": "Wood",
+    "528": "WoodPlanks",
+    "784": "Marble",
+    "788": "Basalt",
+    "800": "Slate",
+    "804": "CrackedLava",
+    "816": "Concrete",
+    "820": "Limestone",
+    "832": "Granite",
+    "836": "Pavement",
+    "848": "Brick",
+    "864": "Pebble",
+    "880": "Cobblestone",
+    "896": "Rock",
+    "912": "Sandstone",
+    "1040": "CorrodedMetal",
+    "1056": "DiamondPlate",
+    "1072": "Foil",
+    "1088": "Metal",
+    "1280": "Grass",
+    "1284": "LeafyGrass",
+    "1296": "Sand",
+    "1312": "Fabric",
+    "1328": "Snow",
+    "1344": "Mud",
+    "1360": "Ground",
+    "1376": "Asphalt",
+    "1392": "Salt",
+    "1536": "Ice",
+    "1552": "Glacier",
+    "1568": "Glass",
+    "1584": "ForceField",
+    "1792": "Air",
+    "2048": "Water",
+    "2304": "Cardboard",
+    "2305": "Carpet",
+    "2306": "CeramicTiles",
+    "2307": "ClayRoofTiles",
+    "2308": "RoofShingles",
+    "2309": "Leather",
+    "2310": "Plaster",
+    "2311": "Rubber"
+  },
+  "MeshType": {
+    "0": "Head",
+    "1": "Torso",
+    "2": "Wedge",
+    "3": "Sphere",
+    "4": "Cylinder",
+    "5": "FileMesh",
+    "6": "Brick",
+    "7": "Prism",
+    "8": "Pyramid",
+    "9": "ParallelRamp",
+    "10": "RightAngleRamp",
+    "11": "CornerWedge"
+  },
+  "NormalId": {
+    "0": "Right",
+    "1": "Top",
+    "2": "Back",
+    "3": "Left",
+    "4": "Bottom",
+    "5": "Front"
+  },
+  "PartType": {
+    "0": "Ball",
+    "1": "Block",
+    "2": "Cylinder",
+    "3": "Wedge",
+    "4": "CornerWedge"
+  },
+  "SurfaceType": {
+    "0": "Smooth",
+    "1": "Glue",
+    "2": "Weld",
+    "3": "Studs",
+    "4": "Inlet",
+    "5": "Universal",
+    "6": "Hinge",
+    "7": "Motor",
+    "8": "SteppingMotor",
+    "10": "SmoothNoOutlines"
+  },
+  "TextXAlignment": {
+    "0": "Left",
+    "1": "Right",
+    "2": "Center"
+  },
+  "TextYAlignment": {
+    "0": "Top",
+    "1": "Center",
+    "2": "Bottom"
+  },
+  "ScaleType": {
+    "0": "Stretch",
+    "1": "Slice",
+    "2": "Tile",
+    "3": "Fit",
+    "4": "Crop"
+  },
+  "SurfaceGuiSizingMode": {
+    "0": "FixedSize",
+    "1": "PixelsPerStud"
+  },
+  "FontWeight": {
+    "100": "Thin",
+    "200": "ExtraLight",
+    "300": "Light",
+    "400": "Regular",
+    "500": "Medium",
+    "600": "SemiBold",
+    "700": "Bold",
+    "800": "ExtraBold",
+    "900": "Heavy"
+  },
+  "FontStyle": {
+    "0": "Normal",
+    "1": "Italic"
+  }
+}

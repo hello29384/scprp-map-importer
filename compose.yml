@@ -1,0 +1,35 @@
+# Self-hosted SCP:RP map node (headless `bot node`, HTTP API on port 8080).
+#
+# Before starting: copy .env.example to .env and fill in the REQUIRED values
+# (PUBLIC_BASE_URL, DATA_DIR, HTTP_BIND, NODE_ADMIN_HASH, NODE_TOKEN_SECRET,
+# ROBLOX_API_KEY). See deploy/DOCKER.md. The image bakes in no secrets.
+#
+# TLS is terminated by an external reverse proxy; there is deliberately no
+# bundled Caddy/nginx service here. This service publishes plain HTTP only.
+
+services:
+  node:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: scprp-map-node:local
+    # Every setting comes from this file at runtime. If a required variable is
+    # missing, `bot node` exits with its own config error and the restart loop
+    # will keep printing it until you fix .env (`docker compose logs node`).
+    env_file: .env
+    volumes:
+      # Mount path follows DATA_DIR from .env (default /data), so the named
+      # volume always lands where the binary expects its data.
+      - node-data:${DATA_DIR:-/data}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  node-data:

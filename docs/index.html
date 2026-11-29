@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="SCP:RP Map Importer turns a Roblox .rbxl map into a ready-to-paste addon that streams the place into SCP:RP. Open source and free to use.">
+  <title>SCP:RP Map Importer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="SCP:RP Map Importer, back to top">
+        <span class="brand-icon" aria-hidden="true">◆</span>
+        <span>SCP:RP Map Importer</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="#download">Download</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="#limits">Limits</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#own-node">Run your own node</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap">
+        <p class="eyebrow">Open source &middot; MIT licensed</p>
+        <h1 id="hero-title">SCP:RP Map Importer</h1>
+        <p class="lede">Turn a Roblox <code>.rbxl</code> map into a ready-to-paste addon that streams the place into SCP:RP.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/hello29384/scprp-map-importer/releases">Download the latest release</a>
+          <a class="btn btn-secondary" href="https://github.com/hello29384/scprp-map-importer">Browse the source on GitHub</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download" aria-labelledby="download-title">
+      <div class="wrap narrow">
+        <h2 id="download-title">Download &amp; use</h2>
+        <p>Grab the latest build from GitHub Releases, run the launcher, and drop a map onto the window. The source, documentation and issue tracker live in the repository.</p>
+        <ul class="link-list">
+          <li><a href="https://github.com/hello29384/scprp-map-importer/releases">Download the latest release on GitHub Releases</a></li>
+          <li><a href="https://github.com/hello29384/scprp-map-importer">View the SCP:RP Map Importer repository on GitHub</a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="how-it-works" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works</h2>
+        <ol class="steps">
+          <li class="card step">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Drop a <code>.rbxl</code></h3>
+            <p>Drag your Roblox place file onto the app window. It reads the map geometry; no scripts from the place are executed.</p>
+          </li>
+          <li class="card step">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Convert through the hosted node</h3>
+            <p>The app sends the file to the hosted conversion node and turns the geometry into map pages and a loader script.</p>
+          </li>
+          <li class="card step">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Copy the addon into SCP:RP</h3>
+            <p>Copy the generated script and paste it into a server addon, then load the map in game. Keep it online while the map streams.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="zero-setup" aria-labelledby="zero-title">
+      <div class="wrap narrow">
+        <h2 id="zero-title">Zero setup on a fresh PC</h2>
+        <p>Download the release and go. There is nothing to provision first:</p>
+        <ul class="checks">
+          <li>No API key to create</li>
+          <li>No code to write</li>
+          <li>No cloudflared setup</li>
+          <li>No Rust toolchain needed &mdash; the launcher uses prebuilt binaries</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="limits" aria-labelledby="limits-title">
+      <div class="wrap">
+        <h2 id="limits-title">Limits</h2>
+        <p class="section-intro">Shared-host fairness limits. They apply to the hosted node only; your own node uses your own configuration.</p>
+        <dl class="stat-grid">
+          <div class="card stat">
+            <dd>5 maps</dd>
+            <dt>and 256 MB of stored maps per user</dt>
+          </div>
+          <div class="card stat">
+            <dd>10 / hour</dd>
+            <dt>map imports per user</dt>
+          </div>
+          <div class="card stat">
+            <dd>10 / hour</dd>
+            <dt>addon activations per IP address</dt>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="wrap narrow">
+        <h2 id="privacy-title">Privacy</h2>
+        <p>What the hosted node keeps:</p>
+        <ul class="checks checks-neutral">
+          <li>A hashed install ID and a hashed IP address &mdash; not the raw values</li>
+          <li>Your maps, stored on the node so the loader can stream them</li>
+          <li>Backups of stored maps retained for 14 days</li>
+          <li>No tokens written to logs</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="own-node" aria-labelledby="own-title">
+      <div class="wrap narrow">
+        <h2 id="own-title">Run your own node</h2>
+        <p>Prefer to host the converter and map storage yourself? The app can point at your own node: add it in Settings and pick it from the node selector in the header. The shared node stays the default. Your own node needs your own Roblox API key, and you are responsible for its use.</p>
+        <ul class="link-list">
+          <li><a href="https://github.com/hello29384/scprp-map-importer/blob/main/deploy/DOCKER.md">Self-host a node with Docker (deploy/DOCKER.md)</a></li>
+          <li><a href="https://github.com/hello29384/scprp-map-importer#documentation">Read the project documentation in the repository</a></li>
+          <li><a href="https://github.com/hello29384/scprp-map-importer/blob/main/SETUP.md">Read the setup guide (SETUP.md)</a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section donate" id="donate" aria-labelledby="donate-title">
+      <div class="wrap narrow donate-inner">
+        <h2 id="donate-title">Support the project</h2>
+        <p>Donations are voluntary. If the importer saved you time, you can send Bitcoin to this address:</p>
+        <p class="address" aria-label="Bitcoin donation address">₿ <code>bc1q5jpctu3pueeaawel69r23r4dd90t5ew8n5swpe</code></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>SCP:RP Map Importer &mdash; open source under the <a href="https://github.com/hello29384/scprp-map-importer/blob/main/LICENSE">MIT License</a>.</p>
+      <p><a href="https://github.com/hello29384/scprp-map-importer">Source on GitHub</a> &middot; <a href="#top">Back to top</a></p>
+    </div>
+  </footer>
+</body>
+</html>

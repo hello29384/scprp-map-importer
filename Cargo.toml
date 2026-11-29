@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/rbx-map", "crates/lua-obfuscate", "crates/bot", "crates/loader-sim"]
+
+# Shared package metadata. Crates inherit it with the `.workspace = true`
+# fields; keep version bumps and the Rust floor here only.
+[workspace.package]
+version = "1.0.0"
+license = "MIT"
+repository = "https://github.com/hello29384/scprp-map-importer"
+readme = "README.md"
+# Floor is the toolchain this workspace is developed and CI-tested on.
+rust-version = "1.98"
+
+# Converting a map is heavy number crunching and runs ~9x slower unoptimised,
+# so the converter and all dependencies are optimised even in dev builds
+# (`cargo run -p bot`). Use `--release` in production.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.rbx-map]
+opt-level = 3
+
+[profile.dev.package.lua-obfuscate]
+opt-level = 3

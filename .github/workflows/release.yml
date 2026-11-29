@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: bot-linux-amd64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: bot-windows-amd64.exe
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: bot-macos-amd64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: bot-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Release build
+        env:
+          SCPRP_BUILD_SHA: ${{ github.sha }}
+        run: cargo build --release --locked -p bot --target ${{ matrix.target }}
+      - name: Stage binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ -f "target/${{ matrix.target }}/release/bot.exe" ]; then
+            cp "target/${{ matrix.target }}/release/bot.exe" "dist/${{ matrix.asset }}"
+          else
+            cp "target/${{ matrix.target }}/release/bot" "dist/${{ matrix.asset }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  # Re-run CI from the tag's own tree. `uses: ./.github/workflows/ci.yml`
+  # resolves against the caller ref, so the checks run on exactly the commit
+  # being released, not on a mutable branch or a contributor's PR head. The
+  # called workflow declares `contents: read` and handles no secrets, so a tag
+  # push cannot escalate permissions or pull in fork code.
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  # Same-commit secret scan. The `./` reference resolves against the caller
+  # ref, so the tracked files of the tag being released are the ones scanned.
+  verify-secrets:
+    uses: ./.github/workflows/secrets.yml
+    permissions:
+      contents: read
+
+  # Openable desktop executables: one self-contained PyInstaller file per
+  # platform with the matching bot binary bundled inside, so the app works
+  # without a Python install, Rust, or a separate download. Linux and Windows
+  # only; macOS users run the desktop app from the source archive
+  # (its bot for both Mac architectures is still built and attached).
+  package-desktop:
+    needs: [build, verify, verify-secrets]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: scprp-map-importer-linux-amd64
+          - os: windows-latest
+            asset: scprp-map-importer-windows-amd64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      # The bot binaries the `build` job produced: the bundle carries the one
+      # matching its platform (bot-linux-amd64 / bot-windows-amd64.exe).
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Stage bot assets for the spec
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp artifacts/bot-linux-amd64 artifacts/bot-windows-amd64.exe dist/
+          ls -l dist/
+      - uses: actions/setup-python@v5
+        with:
+          # Tkinter ships with the official Windows build. These tools only
+          # build the bundle and are not shipped, so ci.yml's hash-pinned
+          # runtime/dev requirement files (which pin 3.12 wheels) do not apply;
+          # the bot GUI dependency itself stays pinned to tkinterdnd2==0.7.0,
+          # the same version requirements-local-app.txt pins with a hash.
+          python-version: '3.12'
+      - name: Install build tools
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check \
+            --only-binary=:all: --no-cache-dir \
+            'pyinstaller==6.22.3' 'tkinterdnd2==0.7.0'
+      - name: Build desktop executable
+        shell: bash
+        run: |
+          python -m PyInstaller --noconfirm --clean \
+            --distpath build/desktop --workpath build/pyinstaller \
+            --log-level WARN packaging/scprp-map-importer.spec
+      - name: Stage executable under its release asset name
+        shell: bash
+        run: |
+          exe="build/desktop/scprp-map-importer"
+          if [ -f "$exe.exe" ]; then exe="$exe.exe"; fi
+          cp "$exe" "build/desktop/${{ matrix.asset }}"
+          ls -l "build/desktop/${{ matrix.asset }}"
+      # The bundled bot is resolved at run time from the unpacked executable,
+      # so the built file itself must prove it finds one. A GUI has no console
+      # on Windows, so this is the one check CI can make without a display.
+      - name: Probe the bundled bot
+        shell: bash
+        run: |
+          out="$(build/desktop/${{ matrix.asset }} --print-bot)"
+          echo "$out"
+          case "$out" in
+            "bot: bot.exe"|"bot: bot") ;;
+            *) echo "::error::the executable cannot find its bundled bot"; exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: build/desktop/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    # Publishing waits for the binaries, the desktop executables and both
+    # same-commit checks.
+    needs: [build, package-desktop, verify, verify-secrets]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # The release ships the desktop app only: one executable per platform,
+      # with the bot already inside it. The bot binaries and the source
+      # archives are build artifacts, not downloads, so they are not attached.
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum scprp-map-importer-linux-amd64 \
+            scprp-map-importer-windows-amd64.exe > checksums.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+

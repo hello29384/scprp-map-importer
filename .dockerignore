@@ -1,0 +1,36 @@
+# Build artifacts and local caches (the build stage compiles from source)
+target/
+**/target/
+.venv-local/
+.venv-ci/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+**/node_modules/
+worker/.wrangler/
+
+# Git metadata
+.git/
+
+# Secrets and env files: configuration is injected at runtime via `env_file`,
+# never copied into the image. .env.example is kept for documentation purposes.
+.env
+.env.*
+*.env
+!.env.example
+
+# Local data, keys, logs and generated state
+data/
+local-data/
+scprp-map-local/
+.scprp-local/
+*.pem
+*.key
+*.log
+cloudflared
+cloudflared.exe
+node_session.json
+node_install.json
+node-revoked.txt
+.run-bot.lock

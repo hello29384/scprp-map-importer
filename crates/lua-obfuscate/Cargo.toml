@@ -1,0 +1,10 @@
+[package]
+name = "lua-obfuscate"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Minifies and obfuscates the SCP:RP HTTP map-loader addon before it is handed to a user"
+
+[dependencies]

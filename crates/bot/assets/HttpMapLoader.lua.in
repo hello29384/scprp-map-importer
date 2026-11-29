@@ -1,0 +1,1774 @@
+local URL = @@URL@@
+local KEY = @@TOKEN@@
+local SIGNS = @@SIGNS@@
+local HAS_SIGNS = @@HAS_SIGNS@@
+
+local DELAY = 0.01
+local BUDGET = 0.02
+local PAGE = 500
+-- Keep mesh decals as Decals: they wrap the mesh UVs and do not need a GUI
+-- canvas or Z-offset. SurfaceGuis clipped large floor strips and flickered.
+local MESH_DECALS_AS_GUI = false
+local BATCH = 4
+local LIMIT = PAGE * BATCH
+local REQUEST_GAP = 0.25
+local ATTEMPTS = 6
+local meta, root, target = nil, nil, nil
+-- `target == nil` has two meanings: no origin has been chosen yet (a fresh
+-- load lifts off from the player), or `!maporiginal` chose the map's authored
+-- origin. The flag keeps them apart without adding another marker instance.
+local originAuthored = false
+local cursor, generation = 0, 0
+-- The manifest's content fingerprint. It lives in the progress marker's Z so
+-- it survives an addon restart; a same-id re-conversion with a new version is
+-- refused instead of resuming over rows from the previous export. 0 means
+-- "unknown" (old manifest or old map) and is adopted without a refusal.
+local mapVersion = 0
+local busy = false
+local maintenance, needsClear = nil, false
+local nextRequest = 0
+local checkpoint = nil
+-- A single prepared world-space progress bar. Created once per load, updated
+-- with numeric properties only: no text, no new instances per step.
+local BAR_LENGTH = 20
+local progressTrack, progressFill = nil, nil
+-- Resume state persisted in the map itself. progressMarker's X/Y hold the
+-- committed row cursor (X < 0 is the V2 format sentinel), its Z holds the
+-- manifest content version, and originMarker keeps the load origin. All of it
+-- survives an addon restart because these are real map instances.
+local progressMarker, originMarker = nil, nil
+-- Set by the startup capability probe below. When false the loader uses the
+-- legacy named refs so a sandbox without NumberValue/BoolValue still works.
+local numericRefs = false
+local pointIndex, pointStage = 0, 0
+local groups, groupInfo = {}, {}
+-- Part refs keyed by row index: makes replay after a restart idempotent.
+local refsByIndex = {}
+-- Signs are built from the rows embedded in SIGNS before the addon yields:
+-- SCP:RP only shows TextLabel text set while an addon starts up. Addons built
+-- with text removed leave SIGNS empty, so the loader draws the sign rows
+-- normally during !mapload with their labels hidden.
+local signParts, signsBuilt = {}, false
+local signFolder
+-- Live addons bake __mapid into SIGNS; a stable addon built without it uses a
+-- fixed name so the folder is still stable across restarts and across toggles.
+local function signFolderName()
+  return "HTTPMAP_SIGNS_" .. tostring(SIGNS.__mapid or "V1")
+end
+-- A persistent Sign_N ref with no live target: baked text cannot be recreated
+-- after startup, so no load may proceed until the stale signs are cleared.
+local signsBroken = false
+local signsFailed = 0
+local buildSign
+-- Per-row build failures are counted only: their messages can carry node
+-- URLs, paths or credentials, so no raw error text is kept or shown.
+local lightsMade, lightsFailed = 0, 0
+local partsFailed = 0
+-- A number spelled with letters (a = 0, b = 1 ... j = 9), for `!mapdebug`.
+local function spell(n)
+  local text, out = tostring(n), {}
+  for i = 1, #text do
+    local c = string.byte(text, i)
+    if c >= 48 and c <= 57 then
+      out[#out + 1] = string.char(c + 49)
+    else
+      out[#out + 1] = string.sub(text, i, i)
+    end
+  end
+  return table.concat(out)
+end
+local protectedFunction, protectedA, protectedB, protectedC, protectedD
+local function invokeProtected()
+  local fn, a, b, c, d = protectedFunction, protectedA, protectedB, protectedC, protectedD
+  protectedFunction, protectedA, protectedB, protectedC, protectedD = nil, nil, nil, nil, nil
+  fn(a, b, c, d)
+end
+local function protect(fn, a, b, c, d)
+  protectedFunction, protectedA, protectedB, protectedC, protectedD = fn, a, b, c, d
+  return pcall(invokeProtected)
+end
+local runs = {}
+local requestNumber, activeRequest, requestDeadline = 0, 0, 0
+local pointCode
+local function mark(index, stage, code)
+  pointIndex, pointStage, pointCode = index, stage, code
+  if code and checkpoint then checkpoint.CFrame = CFrame.new(index, stage, code) end
+end
+local function destroyObject(obj) obj:Destroy() end
+-- Top-level probe functions only: errors from a closure made inside a
+-- function can poison later calls in SCP:RP's sandbox, so `protect` is used
+-- with these named functions and the throwaway holders are destroyed after.
+local function probeValue(result, className, value)
+  local holder = Instance.new("Folder")
+  result.holder = holder
+  f(holder)
+  local child = Instance.new(className)
+  result.child = child
+  child.Value = value
+  child.Parent = holder
+  -- Some sandboxes silently ignore a write instead of erroring; read it back
+  -- so that case also selects the legacy path.
+  if child.Value ~= value or child.Parent ~= holder then
+    error("value class is not writable")
+  end
+end
+local probeNumber, probeBool = {}, {}
+if protect(probeValue, probeNumber, "NumberValue", 1)
+  and protect(probeValue, probeBool, "BoolValue", true) then
+  numericRefs = true
+end
+if probeNumber.holder then protect(destroyObject, probeNumber.holder) end
+if probeBool.holder then protect(destroyObject, probeBool.holder) end
+local function setProperty(obj, key, value) obj[key] = value end
+-- Downgrade guard. The deployed loader reads a NumberValue child with no
+-- BoolValue flags as a *pending* ref and destroys its target. Before the
+-- first packed ref is written — including `!mapungroup` before any load —
+-- flip the existing progress marker to a self-describing encoding: X < 0
+-- makes old loaders refuse the map before they scan refs, and Y holds the
+-- real cursor. No new named instance is added, and sandboxes without
+-- NumberValue/BoolValue use named refs and are left alone.
+local v2Format = false
+local function readField(result, obj, key) result.value = obj[key] end
+local function field(obj, key)
+  local result = {}
+  if not protect(readField, result, obj, key) then return nil end
+  return result.value
+end
+local function readChildren(result, obj) result.value = obj:GetChildren() end
+local function childrenOf(obj)
+  local result = {}
+  if not protect(readChildren, result, obj) then return {} end
+  return result.value or {}
+end
+-- Roblox CFrame.Position can be a Vector3 userdata or a native Luau vector,
+-- neither of which satisfies a `type(p) == "table"` gate. Read every step
+-- through `field` instead: a throwing or unreadable accessor yields nil and
+-- the caller fails closed. Accept either spelling of the components.
+local function markerPosition(marker)
+  local cf = field(marker, "CFrame")
+  local p = field(cf, "Position")
+  if p == nil then p = field(cf, "p") end
+  local x = field(p, "X")
+  if type(x) ~= "number" then x = field(p, "x") end
+  local y = field(p, "Y")
+  if type(y) ~= "number" then y = field(p, "y") end
+  local z = field(p, "Z")
+  if type(z) ~= "number" then z = field(p, "z") end
+  return x, y, z
+end
+-- The shared origin reader. A persisted marker may expose its position only
+-- through `p` with lowercase components, so resume and goto must decode it the
+-- same way instead of trusting CFrame.Position alone.
+local function readOrigin(result, marker)
+  local x, y, z = markerPosition(marker)
+  if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return end
+  result.origin = Vector3.new(x, y, z)
+end
+-- A version is a non-negative integer small enough to survive a Lua number's
+-- exact-integer range. Anything else (missing field, string, NaN, fraction)
+-- means "unknown", which is adopted rather than treated as a mismatch.
+local function versionOf(value)
+  if type(value) ~= "number" or value ~= value or value < 0
+    or value > 9007199254740992 or value ~= math.floor(value) then return 0 end
+  return value
+end
+-- Fail closed: if the marker is unreadable or the write fails, no packed ref
+-- may be made. A map with no marker at all predates progress persistence;
+-- named refs stay legacy-readable there, so use those instead.
+-- Returns true (guarded), "named" (no marker), or false (cannot guard).
+local function guardPackedRefs()
+  if not numericRefs then return "named" end
+  if v2Format then return true end
+  local marker = progressMarker or (root and root:FindFirstChild("HTTPMAP_PROGRESS_V1"))
+  if not marker then return "named" end
+  local x, y, z = markerPosition(marker)
+  if type(x) ~= "number" then return false end
+  local saved = x < 0 and y or x
+  if type(saved) ~= "number" or saved < 0 or saved ~= math.floor(saved) then return false end
+  -- Upgrading V1 to V2 must not erase the stored version from Z: it is the
+  -- only record of which export the committed rows came from.
+  local version = versionOf(z)
+  if not protect(setProperty, marker, "CFrame", CFrame.new(-1, saved, version)) then return false end
+  cursor, progressMarker, v2Format, mapVersion = saved, marker, true, version
+  return true
+end
+-- The cursor write keeps the version in Z in both marker formats; without it
+-- the first committed row would silently forget which content it belongs to.
+local function commitCursor(value, version)
+  local v = versionOf(version or mapVersion)
+  if v2Format then return CFrame.new(-1, value, v) end
+  return CFrame.new(value, 0, v)
+end
+local function writeNotice(player, message) sideinfo(player, message) end
+local function showNotice(player, message) protect(writeNotice, player, message) end
+local function readPosition(result, player) result.data = getPlayerPosition(player) end
+local function requestHttp(result, path)
+  result.a, result.b, result.c = http(URL .. path, "get", {Authorization = "Bearer " .. KEY})
+end
+
+local function progress()
+  if not meta then return 0 end
+  return math.min(100, math.floor(cursor * 20 / meta.total) * 5)
+end
+local function setProgress(amount)
+  if not progressFill then return end
+  local pct = math.max(0, math.min(100, amount)) / 100
+  local width = math.max(0.05, BAR_LENGTH * pct)
+  progressFill.Size = Vector3.new(width, 0.5, 1)
+  -- Fill is a child of the track, so this is a local CFrame: keep its left
+  -- edge fixed while the bar grows to the right.
+  progressFill.CFrame = CFrame.new(-BAR_LENGTH / 2 + width / 2, 0, -0.6)
+end
+local function notify(player, amount)
+  -- Only used for an explicit !mapstatus request. Automatic progress stays
+  -- in the desktop app: sideinfo is a shared broadcast and the host limits
+  -- it, so it must not run on every 5% step.
+  task.spawn(showNotice, player, tostring(amount))
+end
+local function problem(code)
+  return {code = code}
+end
+-- Fixed diagnostic codes are part of the host contract. 29 = "the map's
+-- content changed under the same id/token": a non-destructive refusal that
+-- requires an explicit !mapclear. 1-28 are taken (27 = lost geometry,
+-- 28 = finished with skipped rows); do not reuse them for this case.
+local CODE_MAP_CHANGED = 29
+-- 30 = "the clear/ungroup could not remove an entry". The pass stops without
+-- destroying anything else, leaves the map in place (never claims it was
+-- cleared) and releases the maintenance lock so a later explicit clear or
+-- load can proceed once the offending instance is gone.
+local CODE_CLEAR_FAILED = 30
+local function httpCode(status)
+  if status == 401 then return 3 end
+  if status == 403 then return 4 end
+  if status == 404 then return 5 end
+  if status == 409 then return 12 end
+  if status == 429 then return 6 end
+  if status and status >= 500 then return 7 end
+  return 8
+end
+local function vec(a) return Vector3.new(a[1], a[2], a[3]) end
+local function pos(player)
+  local result = {}
+  local ok = protect(readPosition, result, player)
+  if not ok then return problem(17) end
+  local p = result.data
+  if typeof(p) == "CFrame" then return {data = p.Position} end
+  if typeof(p) == "Vector3" then return {data = p} end
+  return problem(17)
+end
+local function optional(obj, key, value)
+  protect(setProperty, obj, key, value)
+end
+-- Roblox's JSONDecode throws on malformed text. Keep the call in a named
+-- top-level function (closures made inside other functions can poison later
+-- calls in the sandbox) and carry the value back through a result table.
+local function decodeJson(result, text)
+  result.value = jsonDecode(text)
+end
+local function body(a, b, c)
+  if type(a) == "boolean" then
+    if not a then return problem(1) end
+    a, b = b, c
+  end
+  if type(a) == "number" and a >= 100 and a <= 599 then
+    if a >= 400 then return problem(httpCode(a)) end
+    a = b
+  end
+  if type(a) == "table" then
+    local status = a.StatusCode or a.statusCode or a.status
+    if status ~= nil then status = tonumber(status) end
+    if a.Success == false or (status and status >= 400) then
+      return problem(httpCode(status))
+    end
+    a = a.Body or a.body or a
+  end
+  if a == nil or a == "" then return problem(21) end
+  if type(a) == "string" then
+    local first = string.sub(string.match(a, "^%s*(.*)") or a, 1, 1)
+    if first ~= "{" and first ~= "[" then
+      local scalar = string.match(a, "^%s*(.-)%s*$")
+      if scalar == "null" or scalar == "true" or scalar == "false" or tonumber(scalar) ~= nil then
+        return problem(10)
+      end
+      return problem(9)
+    end
+    local decoded = {}
+    if not protect(decodeJson, decoded, a) then return problem(10) end
+    a = decoded.value
+  end
+  if type(a) ~= "table" then return problem(10) end
+  if a.error then
+    local codes = {Unauthorized = 3, ["Unknown endpoint"] = 5, ["revision changed"] = 12}
+    return problem(codes[tostring(a.error)] or 8)
+  end
+  return {data = a}
+end
+local function pending(delay)
+  return {pending = true, delay = math.max(DELAY, math.min(0.1, delay or 0.05))}
+end
+local function watchRequest(token, id)
+  if generation ~= token or activeRequest ~= id then return end
+  local run = runs[token]
+  if not run then return end
+  run.lastStepAt = tick()
+  if tick() >= requestDeadline then
+    activeRequest = 0
+    generation = generation + 1
+    runs[token] = nil
+    busy = false
+    protect(mark, pointIndex, pointStage, 2)
+    return
+  end
+  task.wait(0.1)
+  task.spawn(watchRequest, token, id)
+end
+local function get(path, run)
+  if type(http) ~= "function" then return problem(22) end
+  if type(jsonDecode) ~= "function" then return problem(23) end
+  if generation ~= run.token then return nil end
+  local state = run.requestState
+  if not state then
+    state = {attempt = 0, readyAt = 0}
+    run.requestState = state
+  end
+  local readyAt = math.max(nextRequest, state.readyAt)
+  if tick() < readyAt then return pending(readyAt - tick()) end
+  state.attempt = state.attempt + 1
+  requestNumber = requestNumber + 1
+  local id = requestNumber
+  activeRequest, requestDeadline = id, tick() + 20
+  nextRequest = tick() + REQUEST_GAP
+  task.spawn(watchRequest, run.token, id)
+  local response = {}
+  local called = protect(requestHttp, response, path)
+  if generation ~= run.token or activeRequest ~= id then return nil end
+  local reply
+  if not called then
+    reply = problem(1)
+  else
+    reply = body(response.a, response.b, response.c)
+  end
+  if generation ~= run.token or activeRequest ~= id then return nil end
+  activeRequest = 0
+  if reply.data then
+    run.requestState = nil
+    return reply
+  end
+  local lastCode = reply.code
+  local retryable = lastCode == 1 or lastCode == 6 or lastCode == 7
+    or lastCode == 9 or lastCode == 10 or lastCode == 21
+  if not retryable or state.attempt >= ATTEMPTS then return problem(lastCode) end
+  state.readyAt = tick() + math.min(20, 2 ^ state.attempt)
+  return pending()
+end
+local function manifest(run)
+  local reply = get("/v1/manifest", run)
+  if not reply or not reply.data then return reply end
+  local m = reply.data
+  if m.schema ~= 1 or type(m.id) ~= "string" or type(m.total) ~= "number"
+    or type(m.origin) ~= "table" or m.total < 1 then return problem(11) end
+  if meta and meta.id ~= m.id then return problem(12) end
+  meta = m
+  return reply
+end
+-- Compare the manifest's fingerprint with the version the map already carries.
+-- `stored` is the marker's own value, used when `mapVersion` has not been
+-- restored yet (the first prepare after an addon restart). Unknown versions
+-- are adopted: an old manifest, or a map built before versioning, has no
+-- signal to compare, and refusing every such import would break all existing
+-- maps. Once a version is known, a change is fatal until an explicit clear.
+local function checkVersion(m, stored)
+  local wanted = versionOf(m.version)
+  local have = stored ~= nil and versionOf(stored) or mapVersion
+  if have ~= 0 and wanted ~= 0 and have ~= wanted then return problem(CODE_MAP_CHANGED) end
+  if wanted == 0 or have ~= 0 then return nil end
+  -- First sight of a real version: persist it so a later restart still knows.
+  if progressMarker then
+    if not protect(setProperty, progressMarker, "CFrame", commitCursor(cursor, wanted)) then
+      return problem(24)
+    end
+  end
+  mapVersion = wanted
+  return nil
+end
+local function createDecal(result, p, d, meshed)
+  if meshed and MESH_DECALS_AS_GUI and d[1] == "Decal" and d[3] ~= "" then
+    local gui = Instance.new("SurfaceGui", p)
+    result.object = gui
+    if HAS_SIGNS then gui.Name = "DecalGui" end
+    gui.Face = Enum.NormalId[d[4]]
+    gui.SizingMode, gui.PixelsPerStud = Enum.SurfaceGuiSizingMode.PixelsPerStud, 50
+    gui.LightInfluence, gui.AlwaysOnTop = 0, false
+    local image = Instance.new("ImageLabel", gui)
+    if HAS_SIGNS then image.Name = d[2] end
+    image.Image = d[3]
+    image.Size, image.Position = UDim2.new(1, 0, 1, 0), UDim2.new(0, 0, 0, 0)
+    image.BackgroundTransparency = 1
+    image.ScaleType = Enum.ScaleType.Stretch
+    image.ImageColor3, image.ImageTransparency = Color3.new(unpack(d[6])), d[5]
+    image.ZIndex = 1
+    return
+  end
+  local decal = Instance.new(d[1])
+  result.object = decal
+  if HAS_SIGNS then decal.Name = d[2] end
+  decal.Texture = d[3]
+  decal.Face = Enum.NormalId[d[4]]
+  decal.Transparency = d[5]
+  decal.Color3 = Color3.new(unpack(d[6]))
+  if d[1] == "Texture" then
+    decal.StudsPerTileU, decal.StudsPerTileV = d[7], d[8]
+    decal.OffsetStudsU, decal.OffsetStudsV = d[9], d[10]
+  end
+  decal.Parent = p
+end
+local function createLight(result, p, l)
+  local light = Instance.new(l[1])
+  result.object = light
+  if HAS_SIGNS then light.Name = l[2] end
+  light.Color = Color3.new(unpack(l[3]))
+  light.Brightness, light.Range, light.Enabled = l[4], l[5], l[7]
+  if l[1] ~= "PointLight" then
+    light.Angle, light.Face = l[8], Enum.NormalId[l[9]]
+  end
+  optional(light, "Shadows", l[6])
+  light.Parent = p
+end
+local function udim2(u) return UDim2.new(u[1], u[2], u[3], u[4]) end
+local function vec2(v) return Vector2.new(v[1], v[2]) end
+local function setFont(el, font)
+  el.FontFace = Font.new(font[1], Enum.FontWeight[font[2]], Enum.FontStyle[font[3]])
+end
+local function addCorner(el, radius)
+  local corner = Instance.new("UICorner")
+  corner.CornerRadius = UDim.new(radius[1], radius[2])
+  corner.Parent = el
+end
+local createElement
+local function addElements(parent, list)
+  for _, e in ipairs(list) do
+    local result = {}
+    if not protect(createElement, result, parent, e) and result.object then
+      protect(destroyObject, result.object)
+    end
+  end
+end
+local function styleElement(el, e, showText)
+  local d = e[14]
+  if HAS_SIGNS then el.Name = e[2] end
+  el.Size, el.Position, el.AnchorPoint = udim2(e[3]), udim2(e[4]), vec2(e[5])
+  el.Rotation = e[6]
+  el.BackgroundColor3, el.BackgroundTransparency = Color3.new(unpack(e[7])), e[8]
+  el.BorderColor3, el.BorderSizePixel = Color3.new(unpack(e[9])), e[10]
+  el.ZIndex, el.ClipsDescendants = e[11], e[12]
+  if e[1] == "TextLabel" and showText then
+    el.TextColor3, el.TextSize = Color3.new(unpack(d[2])), d[3]
+    el.TextScaled, el.TextWrapped = d[4], d[5]
+    el.TextXAlignment = Enum.TextXAlignment[d[6]]
+    el.TextYAlignment = Enum.TextYAlignment[d[7]]
+    protect(setFont, el, d[8])
+    el.TextStrokeColor3 = Color3.new(unpack(d[10]))
+    optional(el, "RichText", d[12])
+    optional(el, "LineHeight", d[13])
+    el.TextTransparency, el.TextStrokeTransparency = d[9], d[11]
+  elseif e[1] == "ImageLabel" then
+    el.Image = d[1]
+    el.ImageColor3, el.ImageTransparency = Color3.new(unpack(d[2])), d[3]
+    el.ScaleType = Enum.ScaleType[d[4]]
+    el.ImageRectOffset, el.ImageRectSize = vec2(d[5]), vec2(d[6])
+  elseif e[1] == "CanvasGroup" then
+    optional(el, "GroupTransparency", d[1])
+  end
+  if e[13] then protect(addCorner, el, e[13]) end
+end
+createElement = function(result, parent, e)
+  -- Text-bearing classes consume the server's shared-text budget. A map
+  -- generated without sign text must not create them at all.
+  local kind = e[1]
+  if kind == "TextLabel" or kind == "TextButton" then kind = "Frame" end
+  local el = Instance.new(kind, parent)
+  result.object = el
+  styleElement(el, e, false)
+  addElements(el, e[15])
+end
+local function styleGui(gui, g)
+  if HAS_SIGNS then gui.Name = g[1] end
+  gui.Face = Enum.NormalId[g[2]]
+  gui.SizingMode = Enum.SurfaceGuiSizingMode[g[3]]
+  gui.CanvasSize, gui.PixelsPerStud = vec2(g[4]), g[5]
+  gui.LightInfluence, gui.Brightness = g[6], g[7]
+  gui.AlwaysOnTop, gui.ZOffset, gui.ClipsDescendants = g[8], g[9], g[10]
+end
+local function createGui(result, p, g)
+  local gui = Instance.new("SurfaceGui", p)
+  result.object = gui
+  styleGui(gui, g)
+  addElements(gui, g[11])
+end
+-- Numeric metadata refs. The ObjectValue keeps the target; one NumberValue
+-- child packs the row index and state as index * 4 + state, where state is
+-- 0 pending, 1 part done, 2 group, 3 ungroup ref. Nothing is ever named per
+-- part/group, so no text budget is spent as a map loads.
+local REF_KINDS = {"pending", "part", "group", "ungroup"}
+-- A deliberately skipped row gets its own marker, never the "done part"
+-- encoding: a done ref whose target vanished is a broken map, not a skip.
+-- Packed refs use a negative value (normal index * 4 + state is never < 0),
+-- legacy named refs use Skip_N. No extra instance is added per normal row.
+local function makeRef(result, part, index, group, ungroup, skipped)
+  local guard = guardPackedRefs()
+  if guard == false then error("cannot guard packed refs") end
+  local namedMode = guard == "named"
+  local ref = Instance.new("ObjectValue")
+  result.reference = ref
+  result.refIndex = index
+  result.namedRef = namedMode
+  ref.Value = part
+  if namedMode then
+    -- Legacy fallback for maps without a progress marker and for sandboxes
+    -- without NumberValue/BoolValue. These
+    -- names are text writes, but the classes themselves are unsupported, so
+    -- this is the only path that can work there.
+    local prefix = "Pending_"
+    if group then prefix = "Group_" elseif ungroup then prefix = "Ungroup_"
+    elseif skipped then prefix = "Skip_" end
+    ref.Name = prefix .. tostring(index)
+    ref.Parent = root
+    if not group and not ungroup then refsByIndex[index] = ref end
+    return
+  end
+  -- Insert the parent before its children: the docs warn child data can be
+  -- discarded when a new instance is not in the map first.
+  f(ref)
+  local number = Instance.new("NumberValue")
+  if skipped then
+    number.Value = -(index * 4 + 1)
+  else
+    local state = 0
+    if group then state = 2 elseif ungroup then state = 3 end
+    number.Value = index * 4 + state
+  end
+  number.Parent = ref
+  result.refNumber = number
+  ref.Parent = root
+  if not group and not ungroup then refsByIndex[index] = ref end
+end
+-- `protect` forwards at most four arguments, so the skip flag needs its own
+-- top-level entry point (a closure created inside a function can poison later
+-- calls in SCP:RP's sandbox).
+local function makeSkipRef(result, index) makeRef(result, nil, index, false, false, true) end
+local function markRefDone(result)
+  if not result or not result.reference then return end
+  if result.namedRef then
+    result.reference.Name = "Part_" .. tostring(result.refIndex)
+    return
+  end
+  if result.refNumber then result.refNumber.Value = result.refIndex * 4 + 1 end
+end
+local function readFlag(result, obj) result.value = obj.Value end
+-- A BoolValue of `false` is a real flag; `nil` or a failed read is ambiguous.
+-- Never guess from child counts: an unreadable flag may leave an array hole
+-- and turn a legacy ref into a "pending" one, whose target would be destroyed
+-- by prepareRefs before validation. Fail closed on any ambiguous child.
+local function entryAmbiguous(entry)
+  if not entry or entry.ClassName ~= "ObjectValue" then return false end
+  local bad, numbers = false, 0
+  for _, child in ipairs(entry:GetChildren()) do
+    if child.ClassName == "NumberValue" or child.ClassName == "BoolValue" then
+      local result = {}
+      if not protect(readFlag, result, child) then bad = true
+      elseif child.ClassName == "NumberValue" then
+        numbers = numbers + 1
+        if type(result.value) ~= "number" then bad = true end
+      elseif type(result.value) ~= "boolean" then bad = true end
+    end
+  end
+  return bad or numbers > 1
+end
+local function refInfo(entry)
+  if not entry or entry.ClassName ~= "ObjectValue" then return nil end
+  if entryAmbiguous(entry) then return nil end
+  if not numericRefs then
+    local n = entry.Name
+    local index = tonumber(string.match(n, "^Pending_(%d+)$")
+      or string.match(n, "^Part_(%d+)$")
+      or string.match(n, "^Group_(%d+)$")
+      or string.match(n, "^Ungroup_(%d+)$")
+      or string.match(n, "^Skip_(%d+)$"))
+    if not index then return nil end
+    local kind = "pending"
+    if string.sub(n, 1, 5) == "Part_" then kind = "part"
+    elseif string.sub(n, 1, 6) == "Group_" then kind = "group"
+    elseif string.sub(n, 1, 8) == "Ungroup_" then kind = "ungroup"
+    elseif string.sub(n, 1, 5) == "Skip_" then kind = "skip" end
+    return kind, math.floor(index), entry.Value
+  end
+  local number, flags = nil, {}
+  for _, child in ipairs(entry:GetChildren()) do
+    if child.ClassName == "NumberValue" then number = child
+    elseif child.ClassName == "BoolValue" then flags[#flags + 1] = child.Value end
+  end
+  if not number or type(number.Value) ~= "number" then
+    -- The deployed addon writes named Part_N / Pending_N / Group_N /
+    -- Ungroup_N refs with no numeric children. Keep reading them even on a
+    -- sandbox that supports NumberValue, so a map left by that build can
+    -- still be cleared/ungrouped after an addon upgrade.
+    local n = entry.Name
+    local named = tonumber(string.match(n, "^Pending_(%d+)$")
+      or string.match(n, "^Part_(%d+)$")
+      or string.match(n, "^Group_(%d+)$")
+      or string.match(n, "^Ungroup_(%d+)$")
+      or string.match(n, "^Skip_(%d+)$"))
+    if not named then return nil end
+    local kind = "pending"
+    if string.sub(n, 1, 5) == "Part_" then kind = "part"
+    elseif string.sub(n, 1, 6) == "Group_" then kind = "group"
+    elseif string.sub(n, 1, 8) == "Ungroup_" then kind = "ungroup"
+    elseif string.sub(n, 1, 5) == "Skip_" then kind = "skip" end
+    return kind, math.floor(named), entry.Value
+  end
+  local value = number.Value
+  local kind, index
+  if #flags >= 3 and flags[3] == true then
+    -- Conservative read of a skipped row written by a build that used a
+    -- third flag for it; an old deployed ref never has this third flag.
+    kind, index = "skip", value
+  elseif #flags >= 2 then
+    -- Refs written by an older loader build: read the previous three-child
+    -- layout so a resume after an addon upgrade keeps its metadata.
+    local first, second = flags[1] == true, flags[2] == true
+    kind = "pending"
+    if first and second then kind = "ungroup"
+    elseif first then kind = "part"
+    elseif second then kind = "group" end
+    index = value
+  elseif value < 0 then
+    kind = "skip"
+    index = math.floor(-value / 4)
+  else
+    index = math.floor(value / 4)
+    kind = REF_KINDS[(value % 4) + 1]
+    if not kind then return nil end
+  end
+  return kind, math.floor(index), entry.Value
+end
+local function prepareRefs()
+  if not root then return end
+  refsByIndex = {}
+  for _, entry in ipairs(root:GetChildren()) do
+    -- No destructive action on an ambiguous ref: leave it for validation to
+    -- reject with code 27 instead of guessing a pending/group kind from it.
+    if not entryAmbiguous(entry) then
+      local kind, index, value = refInfo(entry)
+      if kind == "pending" then
+        -- Left over from a load interrupted mid-part: finish the cleanup here.
+        if value then protect(destroyObject, value) end
+        protect(destroyObject, entry)
+      elseif kind == "group" and index and value and not groups[index] then
+        groups[index] = value
+      elseif (kind == "part" or kind == "skip") and index then
+        -- A completed or deliberately skipped row from a previous addon run.
+        refsByIndex[index] = entry
+      end
+    end
+  end
+end
+local function createGroup(result, g, parent)
+  local group = Instance.new(g[3])
+  result.object = group
+  if HAS_SIGNS then group.Name = g[2] end
+  f(group)
+  group.Parent = parent
+  makeRef(result, group, tonumber(g[1]) or 0, true, false)
+end
+local function groupFor(id)
+  id = tonumber(id)
+  if not id or id == 0 then return root.Parent end
+  if groups[id] then return groups[id] end
+  local g = groupInfo[id]
+  if not g then return root.Parent end
+  local parent = groupFor(g[4])
+  local result = {}
+  if protect(createGroup, result, g, parent) then
+    groups[id] = result.object
+  else
+    if result.object then protect(destroyObject, result.object) end
+    if result.reference then protect(destroyObject, result.reference) end
+    groups[id] = parent
+  end
+  return groups[id]
+end
+local function stylePart(p, a, cf)
+  if HAS_SIGNS then p.Name = a[1] end
+  p.Anchored = true
+  p.Size = vec(a[4])
+  p.CFrame = cf
+  p.Color = Color3.new(unpack(a[5]))
+  p.Material = Enum.Material[a[6]]
+  p.Transparency, p.Reflectance, p.CanCollide = a[7], a[8], a[9]
+  if a[2] == "Part" then p.Shape = Enum.PartType[a[11]] end
+end
+local function placement(a)
+  local origin = meta and vec(meta.origin)
+  local shift = origin and CFrame.new((target or origin) - origin) or CFrame.new()
+  return shift * CFrame.new(unpack(a[3]))
+end
+local SURFACES = {"TopSurface", "BottomSurface", "LeftSurface", "RightSurface", "FrontSurface", "BackSurface"}
+local function setSurfaces(p, surfaces)
+  for i, key in ipairs(SURFACES) do p[key] = Enum.SurfaceType[surfaces[i]] end
+end
+-- Lights go on last, once the part is where it stays: the probe light that
+-- worked in game was added after the part was placed.
+local function addLights(p, a)
+  for _, l in ipairs(a[15] or {}) do
+    local result = {}
+    local made = protect(createLight, result, p, l)
+    if made then
+      lightsMade = lightsMade + 1
+    else
+      lightsFailed = lightsFailed + 1
+      if result.object then protect(destroyObject, result.object) end
+    end
+  end
+end
+local function decoratePart(p, a, index)
+  local meshed = a[12] ~= false
+  for _, d in ipairs(a[13]) do
+    local result = {}
+    local worked = protect(createDecal, result, p, d, meshed)
+    if not worked then
+      if result.object then protect(destroyObject, result.object) end
+      if meshed then
+        -- If SurfaceGui/ImageLabel is blocked, keep the decal the old way.
+        result.object = nil
+        worked = protect(createDecal, result, p, d, false)
+      end
+      if not worked and result.object then protect(destroyObject, result.object) end
+    end
+  end
+  local m = a[12]
+  if m then
+    mark(index, 5)
+    local mesh = Instance.new(m[1])
+    mesh.Parent = p
+    mark(index, 6)
+    if m[1] == "SpecialMesh" then
+      mesh.MeshType = Enum.MeshType[m[2]]
+      if m[3] ~= "" then mesh.MeshId = m[3] end
+      if m[4] ~= "" then mesh.TextureId = m[4] end
+    end
+    mesh.Scale, mesh.Offset, mesh.VertexColor = vec(m[5]), vec(m[6]), vec(m[7])
+  end
+  mark(index, 7)
+  if a[10] == false then optional(p, "CastShadow", false) end
+  optional(p, "CanTouch", false)
+  if a[14] ~= 0 then protect(setSurfaces, p, a[14]) end
+end
+local function createPart(result, a, index)
+  if signsBuilt and a[17] and #a[17] > 0 then return end
+  mark(index, 2)
+  local p = Instance.new(a[2])
+  result.object = p
+  -- Record ownership before the part becomes visible in the map. A restart
+  -- can then distinguish an unfinished part from a fully constructed one.
+  makeRef(result, p, index, false, false)
+  mark(index, 3)
+  stylePart(p, a, placement(a))
+  mark(index, 4)
+  f(p)
+  mark(index, 7)
+  decoratePart(p, a, index)
+  for _, g in ipairs(a[17] or {}) do
+    local result = {}
+    if not protect(createGui, result, p, g) and result.object then
+      protect(destroyObject, result.object)
+    end
+  end
+  mark(index, 16)
+  p.Parent = result.parent
+  addLights(p, a)
+  -- Only mark the ref done after every property write succeeded; a restart
+  -- then cleans a half-built part through its pending ref.
+  markRefDone(result)
+end
+local function spawnPart(a, index, token)
+  local existing = refsByIndex[index]
+  if existing then
+    local kind = refInfo(existing)
+    if kind == "skip" then return end
+    if kind == "part" and existing.Value and existing.Value.Parent then return end
+    -- A done ref with a missing target is broken geometry, never a skip.
+    return problem(27)
+  end
+  local result = {parent = groupFor(a[16])}
+  local ok = protect(createPart, result, a, index)
+  if generation ~= token then
+    if result.object then protect(destroyObject, result.object) end
+    if result.reference then protect(destroyObject, result.reference) end
+    return
+  end
+  if not ok then
+    if result.object then protect(destroyObject, result.object) end
+    if result.reference then protect(destroyObject, result.reference) end
+    refsByIndex[index] = nil
+    -- Mark this row as deliberately skipped with a distinct encoding. It is
+    -- not a done ref, so a restart can tell it apart from a part whose target
+    -- was destroyed. No error text is stored: it can carry a URL or token.
+    local missing = {}
+    if not protect(makeSkipRef, missing, index) then return problem(27) end
+    refsByIndex[index] = missing.reference
+    return problem(15)
+  end
+end
+local prepare, fetchPage, spawnRows, validateResume, beginMaintenance
+local function loadNext(token, step)
+  local run = runs[token]
+  if generation ~= token or not run then return end
+  run.lastStepAt = tick()
+  run.issue, run.nextStep, run.delay = nil, nil, DELAY
+  mark(pointIndex, 15)
+  if step == 1 then run.issue = prepare(run)
+  elseif step == 2 then run.issue = fetchPage(run)
+  elseif step == 3 then run.issue = spawnRows(run)
+  elseif step == 4 then run.issue = validateResume(run)
+  else run.issue = problem(26) end
+  if generation ~= run.token then return end
+  if run.issue then
+    busy = false
+    runs[token] = nil
+    protect(mark, pointIndex, pointStage, run.issue.code or 99)
+    return
+  end
+  if run.nextStep then
+    mark(pointIndex, 11)
+    task.wait(run.delay)
+    if generation == token then task.spawn(loadNext, token, run.nextStep) end
+  else
+    busy = false
+    runs[token] = nil
+  end
+end
+local function schedule(run, step, delay)
+  run.nextStep, run.delay = step, delay or DELAY
+end
+spawnRows = function(run)
+  local started = tick()
+  repeat
+    if generation ~= run.token then return end
+    mark(cursor + 1, 14)
+    local issue = spawnPart(run.items[run.itemIndex], cursor + 1, run.token)
+    if generation ~= run.token then return end
+    if issue then
+      -- Code 27 is fatal: a committed ref's geometry vanished, or its skip
+      -- marker could not be written. Neither may be consumed as an ordinary
+      -- row failure — that would commit the cursor over broken geometry and
+      -- report a completed load. Abort before the cursor write below.
+      if issue.code == 27 then return issue end
+      -- Other build failures get a tombstone and let later rows load: one
+      -- unsupported class or rejected property must not leave the rest of
+      -- the map absent. Publish the first one only: failedRows is cleared
+      -- per row, so it cannot tell "first" from "later" here.
+      run.failedRows = (run.failedRows or 0) + 1
+      if not run.failedMarked then
+        run.failedMarked = true
+        protect(mark, cursor + 1, pointStage, issue.code or 15)
+      end
+    end
+    -- Persist the exact committed cursor before advancing it. A write failure
+    -- leaves the in-memory cursor unchanged, and the ref makes a retry
+    -- idempotent. Per-row writes keep a restart from replaying a batch.
+    if not protect(setProperty, progressMarker, "CFrame", commitCursor(cursor + 1)) then
+      return problem(24)
+    end
+    cursor, run.itemIndex = cursor + 1, run.itemIndex + 1
+    if run.failedRows and run.failedRows > 0 then partsFailed = partsFailed + run.failedRows end
+    run.failedRows = nil
+    mark(cursor, 13)
+    local amount = progress()
+    if amount > run.lastProgress then
+      run.lastProgress = amount
+      setProgress(amount)
+    end
+    if generation ~= run.token then return end
+  until cursor >= meta.total or run.itemIndex > #run.items or tick() - started >= BUDGET
+  if cursor >= meta.total then
+    busy = false
+    -- Fixed code 28 means "finished with skipped rows"; no error text leaked.
+    protect(mark, cursor, 8, partsFailed > 0 and 28 or 0)
+    run.items = nil
+  elseif run.itemIndex > #run.items then
+    run.items = nil
+    schedule(run, 2)
+  else
+    schedule(run, 3)
+  end
+end
+local function prefetch(run, start)
+  local slot = {start = start}
+  run.ahead = slot
+  while generation == run.token and run.ahead == slot do
+    local reply = get("/v1/batch?id=" .. meta.id .. "&start=" .. tostring(start)
+      .. "&limit=" .. tostring(LIMIT) .. "&v=2", run)
+    if generation ~= run.token or not reply then return end
+    if not reply.pending then
+      slot.reply = reply
+      return
+    end
+    task.wait(reply.delay)
+  end
+end
+fetchPage = function(run)
+  mark(cursor + 1, 1)
+  local slot = run.ahead
+  if not slot or slot.start ~= cursor then
+    task.spawn(prefetch, run, cursor)
+    schedule(run, 2)
+    return
+  end
+  if not slot.reply then schedule(run, 2); return end
+  run.ahead = nil
+  local batch = slot.reply
+  if batch.code then return batch end
+  mark(cursor + 1, 12)
+  local page = batch.data
+  if page.schema ~= 1 or page.id ~= meta.id or page.start ~= cursor
+    or type(page.items) ~= "table" or #page.items < 1 or #page.items > LIMIT
+    or page.next ~= cursor + #page.items or page.next > meta.total
+    or page.done ~= (page.next == meta.total) then return problem(13) end
+  if type(page.groups) == "table" then
+    for _, g in ipairs(page.groups) do
+      if type(g) == "table" and tonumber(g[1]) then groupInfo[tonumber(g[1])] = g end
+    end
+  end
+  run.items, run.itemIndex = page.items, 1
+  if page.next < meta.total then task.spawn(prefetch, run, page.next) end
+  schedule(run, 3)
+end
+local function createRoot(result, name)
+  local model = Instance.new("Folder")
+  result.object = model
+  model.Name = name
+  f(model)
+end
+local function createCheckpoint(result)
+  local marker = Instance.new("Part")
+  result.object = marker
+  marker.Name = "HTTPMAP_CHECKPOINT"
+  marker.Anchored, marker.CanCollide, marker.Transparency = true, false, 1
+  marker.Size = Vector3.new(1, 1, 1)
+  marker.CFrame = CFrame.new(cursor + 1, 0, 0)
+  f(marker)
+  marker.Parent = root
+end
+local function createResumeMarker(result, name, position)
+  local marker = Instance.new("Part")
+  result.object = marker
+  marker.Name = name
+  marker.Anchored, marker.CanCollide, marker.Transparency = true, false, 1
+  marker.Size = Vector3.new(1, 1, 1)
+  marker.CFrame = CFrame.new(position)
+  f(marker)
+  marker.Parent = root
+end
+-- Rebuild the read-only resume proof for a run. Every load that continues
+-- committed rows must run validateResume first: a code-27 failure leaves the
+-- map in place on purpose, so a later !mapload would otherwise skip straight
+-- to paging and report a completed load over a known gap. Deriving the need
+-- from the persisted map state on each resume also survives an addon restart
+-- without adding instances, names, text or new marker writes.
+local function beginResumeValidation(run)
+  run.resumeItems = root:GetChildren()
+  run.resumeSigns = signFolder and signFolder:GetChildren() or {}
+  run.resumeSeen, run.resumeIndex, run.resumePhase = {}, 1, 1
+  run.resumedFromMap, run.skippedCount = true, 0
+end
+local function restoreImport(existing, total, run)
+  local progress = existing:FindFirstChild("HTTPMAP_PROGRESS_V1")
+  local origin = existing:FindFirstChild("HTTPMAP_ORIGIN_V1")
+  if not progress or not origin then return false end
+  -- Use the same robust reader as `!mapgoto`: an old marker can carry only a
+  -- lowercase `p`, and a failed read must refuse the resume, not guess.
+  local x, y, z = markerPosition(progress)
+  local originResult = {}
+  if type(x) ~= "number" or not protect(readOrigin, originResult, origin) then return false end
+  local originPos = originResult.origin
+  if not originPos then return false end
+  local version = versionOf(z)
+  local saved
+  if x < 0 then
+    -- Guard already applied: Y is the committed cursor.
+    if type(y) ~= "number" or y < 0 or y > total or y ~= math.floor(y) then return false end
+    saved, v2Format = y, true
+  else
+    -- Legacy V1 progress is preserved as-is until the guard is applied.
+    if x > total or x ~= math.floor(x) then return false end
+    saved = x
+  end
+  root, progressMarker, originMarker = existing, progress, origin
+  cursor, target, mapVersion = saved, originPos, version
+  -- Guard an old import now, before prepareRefs can touch any of its refs.
+  -- No child-flag guessing: an unguarded V1 marker is upgraded regardless of
+  -- which ref encoding the map happens to contain.
+  if x >= 0 and guardPackedRefs() == false then
+    root, progressMarker, originMarker = nil, nil, nil
+    return false
+  end
+  checkpoint = root:FindFirstChild("HTTPMAP_CHECKPOINT")
+  progressTrack = root:FindFirstChild("HTTPMAP_PROGRESS_TRACK_V1")
+  progressFill = root:FindFirstChild("HTTPMAP_PROGRESS_FILL_V1")
+  return true
+end
+local function createProgress(result)
+  local track = Instance.new("Part")
+  result.object = track
+  track.Name = "HTTPMAP_PROGRESS_TRACK_V1"
+  track.Anchored, track.CanCollide = true, false
+  track.Size = Vector3.new(BAR_LENGTH, 0.5, 1)
+  local origin = meta and vec(meta.origin)
+  local shift = origin and CFrame.new((target or origin) - origin) or CFrame.new()
+  track.CFrame = shift * CFrame.new(0, 8, 0)
+  track.Color = Color3.new(0.08, 0.08, 0.08)
+  -- Insert the parent before attaching children: the docs caution that
+  -- otherwise child data can be discarded.
+  f(track)
+  track.Parent = root
+  local fill = Instance.new("Part")
+  result.fill = fill
+  fill.Name = "HTTPMAP_PROGRESS_FILL_V1"
+  fill.Anchored, fill.CanCollide = true, false
+  fill.Size = Vector3.new(0.05, 0.5, 1)
+  fill.CFrame = CFrame.new(-BAR_LENGTH / 2, 0, -0.6)
+  fill.Color = Color3.new(0.2, 0.9, 0.35)
+  fill.Parent = track
+end
+prepare = function(run)
+  mark(cursor + 1, 1)
+  local reply = manifest(run)
+  if generation ~= run.token or not reply then return end
+  if reply.pending then schedule(run, 1, reply.delay); return end
+  if reply.code then return reply end
+  local m = reply.data
+  -- First check before the "already complete" shortcut: a re-conversion
+  -- served under the same id must fail even when the cached cursor covers the
+  -- new total. Code 29 refuses without creating or destroying a single part.
+  local issue = checkVersion(m)
+  if issue then return issue end
+  -- Do not short-circuit a completed cursor here. validateResume below is the
+  -- only place that can tell a genuinely complete import from one whose
+  -- geometry vanished after a fatal code 27; it ends a clean resume itself.
+  if not root then
+    local name = "HTTPMAP_" .. m.id
+    local existing = f(name)
+    if existing then
+      -- The marker's own version predates restoreImport; compare it before the
+      -- cursor/length validation so a shrunk map reports 29, not a bad resume.
+      local progress = existing:FindFirstChild("HTTPMAP_PROGRESS_V1")
+      local storedVersion = nil
+      if progress then
+        local _, _, z = markerPosition(progress)
+        storedVersion = z
+      end
+      issue = checkVersion(m, storedVersion)
+      if issue then return issue end
+      if not restoreImport(existing, m.total, run) then return problem(14) end
+      -- restoreImport has loaded the marker's version into mapVersion now.
+      issue = checkVersion(m)
+      if issue then return issue end
+      -- The persisted marker is only the fallback origin. A target chosen for
+      -- this run (the player's position for a fresh load, or `!maporiginal`)
+      -- outranks it, or a load after `!mapclear` would sit at the old origin.
+      if originAuthored then
+        target = vec(m.origin)
+      end
+      originAuthored = false
+      if target and not protect(setProperty, originMarker, "CFrame", CFrame.new(target)) then
+        return problem(24)
+      end
+    else
+      local result = {}
+      local added = protect(createRoot, result, name)
+      if not added then
+        if result.object then protect(destroyObject, result.object) end
+        return problem(16)
+      end
+      root = result.object
+    end
+  end
+  prepareRefs()
+  if cursor > 0 then
+    -- Continuing committed rows always re-proves them. A previous code 27
+    -- deliberately left root and the cursor untouched; without this the retry
+    -- would skip validation, page from the cursor and report a full load over
+    -- the gap. Deriving this from the persisted state (rather than a Lua-local
+    -- flag) is what makes the refusal survive an addon restart. The scan is
+    -- read-only: no Destroy, no cursor write, and no new instance is made.
+    beginResumeValidation(run)
+    schedule(run, 4)
+    return
+  end
+  if not progressMarker then
+    local result = {}
+    if not protect(createResumeMarker, result, "HTTPMAP_PROGRESS_V1", Vector3.new(0, 0, mapVersion)) then
+      return problem(24)
+    end
+    progressMarker = result.object
+    result = {}
+    if not protect(createResumeMarker, result, "HTTPMAP_ORIGIN_V1", target or vec(m.origin)) then
+      return problem(24)
+    end
+    originMarker = result.object
+  end
+  if cursor >= m.total then busy = false; return end
+  if not checkpoint then
+    local result = {}
+    local added = protect(createCheckpoint, result)
+    if not added then
+      if result.object then protect(destroyObject, result.object) end
+      return problem(24)
+    end
+    checkpoint = result.object
+    optional(checkpoint, "CanTouch", false)
+    optional(checkpoint, "CanQuery", false)
+    optional(checkpoint, "CastShadow", false)
+  end
+  if not progressTrack then
+    local result = {}
+    local added = protect(createProgress, result)
+    if not added then
+      if result.object then protect(destroyObject, result.object) end
+      if result.fill then protect(destroyObject, result.fill) end
+      return problem(24)
+    end
+    progressTrack, progressFill = result.object, result.fill
+    optional(progressTrack, "CanTouch", false)
+    optional(progressTrack, "CanQuery", false)
+    optional(progressFill, "CanTouch", false)
+    optional(progressFill, "CanQuery", false)
+  end
+  setProgress(progress())
+  for _, sign in ipairs(signParts) do
+    protect(setProperty, sign[1], "CFrame", placement(sign[2]))
+  end
+  mark(cursor + 1, 10)
+  -- Sign parts were built at startup from SIGNS. `createPart` skips rows that
+  -- already have signs, so no other state is needed before rows spawn.
+  schedule(run, 2)
+end
+validateResume = function(run)
+  local limit = run.resumeIndex + 499
+  if run.resumePhase <= 2 then
+    local entries = run.resumePhase == 1 and run.resumeItems or run.resumeSigns
+    while run.resumeIndex <= #entries and run.resumeIndex <= limit do
+      local entry = entries[run.resumeIndex]
+      if entry.ClassName == "ObjectValue" then
+        local kind, index, value = refInfo(entry)
+        if run.resumePhase == 1 then
+          if kind == "skip" and index then
+            -- Intentional skip: the row was already counted when it failed.
+            run.resumeSeen[index] = true
+            if run.resumedFromMap then run.skippedCount = (run.skippedCount or 0) + 1 end
+          elseif kind == "part" and index then
+            -- Only a live target counts. A done ref with no target is broken
+            -- geometry and must be rebuilt, never silently accepted.
+            if value and field(value, "Parent") then run.resumeSeen[index] = true end
+          end
+        else
+          -- Sign refs are not metadata refs: refInfo() cannot decode a Sign_N
+          -- ObjectValue (it has no index/flag children). Read the name and
+          -- target directly, through protected access, or a live sign row is
+          -- mistaken for missing geometry and every restart fails code 27.
+          local signIndex = tonumber(string.match(field(entry, "Name") or "", "^Sign_(%d+)$"))
+          local sign = field(entry, "Value")
+          if signIndex and sign and field(sign, "Parent") then
+            run.resumeSeen[signIndex] = true
+          end
+        end
+      end
+      run.resumeIndex = run.resumeIndex + 1
+    end
+    if run.resumeIndex > #entries then
+      if run.resumedFromMap and run.skippedCount and run.skippedCount > 0 then
+        partsFailed = math.max(partsFailed, run.skippedCount)
+      end
+      run.resumePhase, run.resumeIndex = run.resumePhase + 1, 1
+    end
+  else
+    while run.resumeIndex <= cursor and run.resumeIndex <= limit do
+      if not run.resumeSeen[run.resumeIndex] then
+        -- A committed row without a usable ref is missing geometry. Fail
+        -- closed without touching the map: row and group objects live at
+        -- root.Parent, so destroying the root here would leave ghost geometry
+        -- to duplicate on a rebuild, and could delete foreign children.
+        -- Baked sign text cannot be recreated mid-session either. Removal is
+        -- the explicit `!mapclear` path, never an automatic recovery.
+        return problem(27)
+      end
+      run.resumeIndex = run.resumeIndex + 1
+    end
+    if run.resumeIndex > cursor then
+      run.resumeItems, run.resumeSigns, run.resumeSeen = nil, nil, nil
+      setProgress(progress())
+      if cursor >= meta.total then busy = false; return end
+      schedule(run, 2)
+      return
+    end
+  end
+  schedule(run, 4)
+end
+local function start(player)
+  if maintenance or needsClear then return end
+  if signsBroken then
+    -- Non-destructive failure: baked signs are gone and cannot be recreated
+    -- mid-session. Leave the map alone and report the same fatal code as a
+    -- lost sign during resume; `!mapclear` removes the stale sign folder.
+    protect(mark, 0, 9, 27)
+    return
+  end
+  if busy then
+    local current = runs[generation]
+    if current and tick() - current.lastStepAt <= 3 then return end
+    runs[generation] = nil
+    generation = generation + 1
+    busy = false
+  end
+  -- Do not short-circuit a completed import here. `prepare` re-reads the
+  -- manifest and compares its fingerprint first: a completed map that was
+  -- reconverted under the same id must fail with code 29, not quietly stay
+  -- stale because the cached cursor already covers the old total.
+  if not meta and not root and not target and not originAuthored and player then
+    local position = pos(player)
+    if position.code then return end
+    target = position.data + Vector3.new(0, 60, 0)
+  end
+  generation = generation + 1
+  busy = true
+  local run = {token = generation, player = player,
+    lastProgress = progress(), itemIndex = 1, lastStepAt = tick()}
+  runs[generation] = run
+  task.spawn(loadNext, generation, 1)
+end
+local function collectImport(result, mode)
+  local previous = root or (meta and f("HTTPMAP_" .. meta.id))
+  if not previous then
+    local marker = f("HTTPMAP_CHECKPOINT")
+    local parent = marker and marker.Parent
+    if parent and string.match(parent.Name, "^HTTPMAP_%x+$") then previous = parent end
+  end
+  result.root = previous
+  result.items = previous and previous:GetChildren() or {}
+  if mode == "ungroup" then
+    local parts, later = {}, {}
+    for _, entry in ipairs(result.items) do
+      local kind = refInfo(entry)
+      if kind == "group" then
+        later[#later + 1] = entry
+      else
+        parts[#parts + 1] = entry
+      end
+    end
+    for _, entry in ipairs(later) do parts[#parts + 1] = entry end
+    result.items = parts
+  end
+end
+local function readClass(result, obj) result.value, result.read = obj.ClassName, true end
+-- `field()` cannot report a legitimately nil Value: its result table keeps the
+-- previous call's value, so `field(ref, "Value")` on an empty ref returns the
+-- last target the shared table saw (or nothing at all). Read through a result
+-- table with an explicit "read succeeded" flag instead, so an empty ref and a
+-- corrupted one are both visible and neither is mistaken for an instance.
+local function readValue(result, obj) result.value, result.read = obj.Value, true end
+local function clearRef(result, entry)
+  if not protect(readClass, result, entry) or result.value ~= "ObjectValue" then
+    entry:Destroy()
+    return
+  end
+  result.value, result.read = nil, false
+  -- An unreadable Value only means the target is unknown: drop the ref, never
+  -- guess a target to destroy. A target that is present but is not an instance
+  -- (a Value corrupted into a string) has nothing to remove either, and
+  -- calling Destroy on it is what aborted the clear in the audit repro.
+  if protect(readValue, result, entry) and result.read
+    and field(result.value, "Parent") ~= nil then
+    result.value:Destroy()
+  end
+  entry:Destroy()
+end
+local function clearEntry(entry)
+  -- Ambiguous flags are reported before anything is touched, so a failed clear
+  -- leaves the ref (and its target) exactly as it was.
+  if entryAmbiguous(entry) then error("ambiguous ref flags") end
+  local result = {}
+  if not protect(clearRef, result, entry) then error("clear entry failed") end
+end
+local function ungroupEntry(result, entry, index)
+  if entry.Name == "HTTPMAP_PROGRESS_TRACK_V1" or entry.Name == "HTTPMAP_PROGRESS_FILL_V1" then return end
+  local class = entry.ClassName
+  if class == "ObjectValue" then
+    -- Ambiguous flags: do not destroy or reparent on a guess.
+    if entryAmbiguous(entry) then error("ambiguous ref flags") end
+    local kind = refInfo(entry)
+    if kind == "group" then
+      clearEntry(entry)
+    elseif kind == "part" or kind == "skip" or kind == "pending" then
+      -- An unreadable value is a ref defect, not a reason to move the whole
+      -- entry: only a real instance is reparented.
+      local target = field(entry, "Value")
+      if target ~= nil and field(target, "Parent") ~= nil and target.Parent ~= root.Parent then
+        target.Parent = root.Parent
+      end
+    else
+      error("unknown ref kind")
+    end
+    return
+  end
+  if class ~= "Part" and class ~= "WedgePart" and class ~= "CornerWedgePart"
+    and class ~= "TrussPart" and class ~= "MeshPart" then return end
+  makeRef(result, entry, index, false, true)
+  entry.Parent = root.Parent
+end
+local function finishClear()
+  -- `target` is derived from the player's position at the start of a fresh
+  -- load. Keeping it here would make a load after `!mapclear` reuse the old
+  -- origin instead of lifting off from where the player now stands. Drop the
+  -- authored choice too so the default first load still lifts.
+  root, meta, target, cursor = nil, nil, nil, 0
+  originAuthored = false
+  checkpoint, pointIndex, pointStage, pointCode = nil, 0, 0, nil
+  progressTrack, progressFill = nil, nil
+  progressMarker, originMarker = nil, nil
+  groups, groupInfo, refsByIndex = {}, {}, {}
+  -- The cleared map's fingerprint is gone with its marker; a fresh load adopts
+  -- whatever version the manifest now carries.
+  mapVersion = 0
+  -- The next root starts as V1; its first packed ref reapplies the guard.
+  v2Format = false
+  -- The failed-part count describes the map being cleared; a fresh load of
+  -- another map must not inherit the old map's failures.
+  partsFailed = 0
+  needsClear = false
+end
+-- A clear/ungroup pass that could not finish must not leave the needsClear
+-- lock raised: start() refuses every later load while it is set, so one
+-- unremovable child would wedge the loader for the rest of the session. Keep
+-- the import state exactly as it is (the map was not cleared, and `target`,
+-- `root` and the markers still describe the map that is really there), record
+-- the fixed code, and release the locks so an explicit retry can run. `root`
+-- stays set, so nothing here claims a clear succeeded: `needsClear` is only
+-- re-derived from a missing root on the next pass.
+local function abandonClear(code)
+  needsClear = false
+  maintenance, busy = nil, false
+  protect(mark, 0, 9, code)
+end
+local function maintainNext(token)
+  local job = maintenance
+  if not job or job.token ~= token or generation ~= token then return end
+  local count = job.mode == "clear" and 10 or 1
+  for _ = 1, count do
+    local entry = job.items[job.index]
+    if not entry then
+      if job.mode == "clear" and root then
+        local ok = protect(destroyObject, root)
+        -- The rows are gone but the root stayed: the map was not cleared, so
+        -- report it and release the lock instead of wedging start() forever.
+        if not ok then abandonClear(CODE_CLEAR_FAILED); return end
+      end
+      maintenance, busy = nil, false
+      if job.mode == "clear" then finishClear() end
+      return
+    end
+    if entry.Name ~= "HTTPMAP_CHECKPOINT"
+      and entry.Name ~= "HTTPMAP_PROGRESS_V1"
+      and entry.Name ~= "HTTPMAP_ORIGIN_V1"
+      and entry.Name ~= "HTTPMAP_PROGRESS_TRACK_V1"
+      and entry.Name ~= "HTTPMAP_PROGRESS_FILL_V1" then
+      local result = {}
+      local ok
+      if job.mode == "clear" then ok = protect(clearEntry, entry)
+      else ok = protect(ungroupEntry, result, entry, job.index) end
+      if not ok then
+        if result.reference and entry.Parent == root then protect(destroyObject, result.reference) end
+        -- One entry that could not be removed stops the pass. The remaining
+        -- entries stay untouched (non-destructive) and the pass keeps no
+        -- lock: a clear that failed part-way must not block every later
+        -- retry, which needs the root and the collector intact.
+        abandonClear(CODE_CLEAR_FAILED)
+        return
+      end
+    end
+    job.index = job.index + 1
+  end
+  task.wait(DELAY)
+  if generation == token then task.spawn(maintainNext, token) end
+end
+local function removeSigns()
+  -- The folder owns the startup signs and their Sign_N refs; removing it in
+  -- one step also clears anything left by a partially built addon startup.
+  -- A no-text addon has no signFolder pointer, so look the folder up by name
+  -- as well: an OFF->ON->OFF toggle must still be able to clear stale text.
+  local folder = signFolder or f(signFolderName())
+  if folder then protect(destroyObject, folder) end
+  signFolder = nil
+  signParts, signsBuilt = {}, false
+  -- The stale refs are gone, so a later load in this session no longer needs
+  -- the explicit failure (baked text still cannot be recreated mid-session).
+  signsBroken = false
+end
+local function beginMaintenance(mode)
+  if maintenance or (mode == "ungroup" and busy) then return end
+  runs[generation] = nil
+  generation = generation + 1
+  busy = false
+  -- Collect first: removing signs before a failed collect would destroy text
+  -- that cannot be recreated this session, with no clear to show for it.
+  local result = {}
+  local ok = protect(collectImport, result, mode)
+  if not ok then return end
+  if not root and result.root then needsClear = true end
+  root = result.root
+  if not root then
+    if mode == "clear" then
+      removeSigns()
+      finishClear()
+    end
+    return
+  end
+  if mode == "clear" then
+    needsClear = true
+    removeSigns()
+  end
+  if mode == "ungroup" then groups, groupInfo = {}, {} end
+  maintenance = {token = generation, mode = mode, items = result.items, index = 1}
+  busy = true
+  task.spawn(maintainNext, generation)
+end
+local function teleportToOrigin(player, origin)
+  if origin then protect(setPlayerPosition, player, origin + Vector3.new(0, 6, 0)) end
+end
+local function teleportToMap(player)
+  teleportToOrigin(player, target or (meta and vec(meta.origin)))
+end
+-- `meta`, `root` and `target` are Lua locals and are gone after an addon
+-- restart; HTTPMAP_ORIGIN_V1 is a real map instance and survives. The shared
+-- readOrigin above reads it through protected access so a broken marker fails
+-- closed instead of guessing a position. The persisted origin stays
+-- authoritative: a load that resumed after a restart sets `target` from it.
+local function persistedOrigin(id)
+  local marker
+  if id then
+    local mapRoot = f("HTTPMAP_" .. id)
+    marker = mapRoot and mapRoot:FindFirstChild("HTTPMAP_ORIGIN_V1")
+  else
+    marker = f("HTTPMAP_ORIGIN_V1")
+  end
+  if not marker then return nil end
+  local result = {}
+  if not protect(readOrigin, result, marker) then return nil end
+  return result.origin
+end
+-- An explicit map id has no persisted origin to trust (it may not be the map
+-- currently in the workspace), so fetch that map's manifest. `get` needs a
+-- run whose token matches the current generation; this probe run is otherwise
+-- inert and never touches the import cursor or the progress bar.
+local function gotoFetch(player, id, token, delay)
+  token = token or generation
+  if generation ~= token then return end
+  if delay then task.wait(delay) end
+  local run = {token = token, player = player}
+  local reply = get("/v1/manifest?id=" .. id, run)
+  if not reply or generation ~= token then return end
+  if reply.pending then
+    task.spawn(gotoFetch, player, id, token, reply.delay)
+    return
+  end
+  if reply.code then
+    -- The manifest is unavailable; a persisted marker for that exact root is
+    -- still better than no response, but never fall back to another map.
+    local origin = persistedOrigin(id)
+    if origin then teleportToOrigin(player, origin) end
+    return
+  end
+  local m = reply.data
+  if type(m) == "table" and m.schema == 1 and m.id == id
+    and type(m.origin) == "table" and #m.origin >= 3 then
+    teleportToOrigin(player, vec(m.origin))
+    return
+  end
+  -- The endpoint may ignore an id query and answer with the addon's own map.
+  -- Never teleport to that other map by mistake: only a marker under the
+  -- requested root is trustworthy.
+  local origin = persistedOrigin(id)
+  if origin then teleportToOrigin(player, origin) end
+end
+local function gotoMap(player, id)
+  if id then
+    -- Never race a manifest probe against a load's own request slot.
+    if busy or maintenance then return end
+    task.spawn(gotoFetch, player, id)
+    return
+  end
+  if meta then
+    -- cursor 0 with markers on disk is a run that created its markers before
+    -- committing a row. `target` is a fresh load's planned origin, not the
+    -- map's real one, so prefer the persisted marker; with no marker there is
+    -- still nothing built to travel to.
+    if cursor == 0 then
+      local origin = persistedOrigin(meta.id) or target
+      if origin then teleportToOrigin(player, origin) end
+      return
+    end
+    teleportToMap(player)
+    return
+  end
+  local origin = persistedOrigin(nil)
+  if origin then teleportToOrigin(player, origin) end
+end
+local function command(player, cmd, arg)
+    if cmd == "!mapload" then
+      start(player)
+    elseif cmd == "!mapstop" then
+      if maintenance then return end
+      runs[generation] = nil
+      generation = generation + 1
+      busy = false
+      protect(mark, cursor, 9, 0)
+    elseif cmd == "!mapclear" then
+      beginMaintenance("clear")
+    elseif cmd == "!mapungroup" then
+      beginMaintenance("ungroup")
+    elseif cmd == "!mapstatus" then
+      if not maintenance then notify(player, progress()) end
+    elseif cmd == "!maphere" or cmd == "!maporiginal" then
+      if root or busy or (meta and f("HTTPMAP_" .. meta.id)) then return end
+      if cmd == "!maphere" then
+        local position = pos(player)
+        if position.code then return end
+        target = position.data
+        originAuthored = false
+      else
+        -- `!maporiginal` is an explicit choice, not an absent one: the next
+        -- load must stay at the manifest's authored coordinates.
+        target = nil
+        originAuthored = true
+      end
+    elseif cmd == "!mapgoto" then
+      gotoMap(player, arg)
+    elseif cmd == "!mapdebug" then
+      -- Shown in the Server Addons error window. That's chat-filtered too,
+      -- and numbers get it blanked, so they're spelled with letters (a = 0,
+      -- b = 1 ... j = 9) and the error loses its digits.
+      local run = runs[generation]
+      local state = run and run.requestState
+      local attempt = state and state.attempt or 0
+      local ready = state and state.readyAt or 0
+      local wait = math.max(0, ready - tick())
+      error("parts " .. spell(cursor) .. " of " .. spell(meta and meta.total or 0)
+        .. " | stage " .. spell(pointStage)
+        .. " | code " .. spell(pointCode or 0)
+        .. " | busy " .. tostring(busy) .. " gen " .. spell(generation)
+        .. " | request " .. spell(requestNumber) .. " active " .. spell(activeRequest)
+        .. " attempt " .. spell(attempt) .. " wait " .. spell(math.ceil(wait))
+        .. " | ahead " .. tostring(run ~= nil and run.ahead ~= nil)
+        .. " | lights made " .. spell(lightsMade) .. " failed " .. spell(lightsFailed)
+        .. " cause " .. spell(lightsFailed > 0 and 1 or 0)
+        .. " | signs " .. spell(signsBuilt and 1 or 0) .. " failed " .. spell(signsFailed)
+        .. " cause " .. spell(signsFailed > 0 and 1 or 0)
+        .. " | parts failed " .. spell(partsFailed)
+        .. " cause " .. spell(partsFailed > 0 and 1 or 0), 0)
+    end
+end
+local commands = {['!mapload'] = true, ['!mapstop'] = true, ['!mapclear'] = true,
+  ['!mapstatus'] = true, ['!maphere'] = true, ['!maporiginal'] = true,
+  ['!mapgoto'] = true, ['!mapungroup'] = true, ['!mapdebug'] = true}
+local function readIdentity(result, player)
+  result.id, result.name = player.UserId, player.Name
+end
+local function isHost(player)
+  local hostId, hostName = getHost()
+  if player == nil then return false end
+  if player == hostId or player == hostName then return true end
+  local result = {}
+  if not protect(readIdentity, result, player) then return false end
+  return (hostId ~= nil and tostring(result.id) == tostring(hostId))
+    or (hostName ~= nil and result.name == hostName)
+end
+local function onChat(d)
+  local player, cmd = d.Value[1], d.Value[2]
+  if type(cmd) ~= "string" then return end
+  local text = string.match(cmd, "^%s*(.-)%s*$")
+  local name, arg = string.match(text, "^(%S+)%s*(.-)%s*$")
+  if not name then return end
+  name = string.lower(name)
+  if not commands[name] then return end
+  -- Only goto takes an argument; keep every other command's exact spelling.
+  if arg ~= "" and name ~= "!mapgoto" then return end
+  if not isHost(player) then return end
+  command(player, name, arg ~= "" and arg or nil)
+end
+local function buildSignElement(parent, e)
+  local el = Instance.new(e[1], parent)
+  if e[1] == "TextLabel" then el.Text = e[14][1] end
+  protect(styleElement, el, e, true)
+  for _, child in ipairs(e[15]) do buildSignElement(el, child) end
+end
+buildSign = function(a, index)
+  -- A restarted addon finds its own sign folder and reuses the sign part by
+  -- row index instead of stacking a second copy onto the same row.
+  local existing = signFolder:FindFirstChild("Sign_" .. tostring(index))
+  if existing then
+    -- Reuse only a live sign. A ref with a dead or missing target must not be
+    -- replaced here: text assigned after addon startup is never rendered by
+    -- SCP:RP, so a rebuilt copy would be invisible and duplicated. Fail
+    -- explicitly instead, as for any other lost signed geometry.
+    if not (existing.Value and existing.Value.Parent) then
+      signsBroken = true
+      return
+    end
+    table.insert(signParts, {existing.Value, a})
+    return
+  end
+  local p = Instance.new(a[2])
+  protect(stylePart, p, a, CFrame.new(unpack(a[3])))
+  -- SCP:RP does not allow parenting a new Instance straight to Workspace;
+  -- f() is the documented way to put it in the map. Call it before attaching
+  -- the GUI children so their data is not discarded.
+  f(p)
+  p.Parent = signFolder
+  for _, g in ipairs(a[17]) do
+    local gui = Instance.new("SurfaceGui", p)
+    protect(styleGui, gui, g)
+    for _, e in ipairs(g[11]) do buildSignElement(gui, e) end
+  end
+  protect(decoratePart, p, a, 0)
+  protect(addLights, p, a)
+  local ref = Instance.new("ObjectValue")
+  ref.Name, ref.Value, ref.Parent = "Sign_" .. tostring(index), p, signFolder
+  table.insert(signParts, {p, a})
+end
+local function folderHasSignRefs(folder)
+  if not folder then return false end
+  for _, entry in ipairs(childrenOf(folder)) do
+    if string.match(field(entry, "Name") or "", "^Sign_(%d+)$") then return true end
+  end
+  return false
+end
+-- A row already loaded as plain geometry cannot be replaced by baked text
+-- mid-session: that would duplicate the part, and text written after addon
+-- startup is not rendered. Collect occupied row indices so a toggle from
+-- no-text to text fails closed instead of stacking a second sign.
+local function occupiedRows()
+  local seen = {}
+  local function walk(obj)
+    for _, entry in ipairs(childrenOf(obj)) do
+      if entry.ClassName == "ObjectValue" then
+        -- Decode through the same reader resume/clear use. A three-child V1
+        -- ref stores the row index directly in its NumberValue (the two
+        -- BoolValues are its kind flags), so dividing that value by four
+        -- would read row 1 as row 0 and row 5 as row 1. refInfo also keeps
+        -- packed and named refs consistent and ignores Sign_N refs, which
+        -- cannot encode a row index at all.
+        local kind, index = refInfo(entry)
+        if (kind == "part" or kind == "skip") and index then seen[index] = true end
+      end
+      walk(entry)
+    end
+  end
+  walk(workspace)
+  return seen
+end
+local function ensureSignFolder()
+  if signFolder then return end
+  local name = signFolderName()
+  signFolder = f(name)
+  if not signFolder then
+    signFolder = Instance.new("Folder")
+    signFolder.Name = name
+    f(signFolder)
+  end
+end
+-- No yields before this loop: SCP:RP only renders TextLabel text assigned
+-- while the addon starts. Rows are keyed by their original map index, which
+-- may be sparse, hence `pairs` rather than `ipairs`.
+local hasSignRows = false
+for index, a in pairs(SIGNS) do
+  if type(index) == "number" and type(a) == "table" then hasSignRows = true end
+end
+local occupied = hasSignRows and occupiedRows() or {}
+for index, a in pairs(SIGNS) do
+  if type(index) == "number" and type(a) == "table" then
+    if occupied[index] then
+      -- This row belongs to geometry from a no-text build. Refuse without
+      -- touching it; `!mapclear` is the only supported way to start over.
+      signsBroken = true
+    else
+      -- One malformed sign must never abort the addon before its commands are
+      -- registered; drop just that sign and keep the rest of the map usable.
+      local ok = protect(ensureSignFolder)
+      if ok then ok = protect(buildSign, a, index) end
+      if not ok then signsFailed = signsFailed + 1 end
+    end
+  end
+end
+if not signsBroken and #signParts == 0
+  and folderHasSignRefs(f(signFolderName())) then
+  -- A sign-enabled import exists but this addon was built without text. Do
+  -- not silently keep its text nor claim it is gone: refuse until cleared.
+  signsBroken = true
+end
+signsBuilt = #signParts > 0
+
+-- The official Server Addons API exposes commands through the addon-commands
+-- panel, not a chat event. Register the same controls there; the old chat
+-- listener stays below for hosts that still provide `chatted`.
+local function diagnose(player)
+  local result = {}
+  local ok = protect(requestHttp, result, "/v1/manifest")
+  -- A response table's keys are server-controlled and can carry URLs, paths
+  -- or tokens. Report only how many there are, spelled like the debug codes
+  -- so the chat filter cannot blank the number.
+  local keyCount = 0
+  if type(result.a) == "table" then
+    for _ in pairs(result.a) do keyCount = keyCount + 1 end
+  end
+  local spawn = "nil"
+  if task then spawn = type(task.spawn) end
+  local spawned = false
+  if type(task.spawn) == "function" then
+    spawned = protect(function()
+      task.spawn(function() error("diagnose spawn test ran", 0) end)
+    end)
+  end
+  error("http=" .. type(http) .. " json=" .. type(jsonDecode)
+    .. " spawn=" .. spawn .. " spawn_call=" .. tostring(spawned)
+    .. " manifest=" .. tostring(ok) .. " a=" .. type(result.a)
+    .. " keys=" .. spell(keyCount) .. " b=" .. type(result.b)
+    .. " c=" .. type(result.c), 0)
+end
+
+if type(registerAddonCommand) == "function" then
+  -- One button avoids hosts that keep only one command or overwrite earlier
+  -- registrations. The panel button defaults to loading; typed commands pass
+  -- an action (`/command map status`, `/command map diagnose`, etc.).
+  registerAddonCommand("map", "Map: load/resume", function(player, action)
+    if not isHost(player) then return end
+    local text = string.match(tostring(action or "load"), "^%s*(.-)%s*$")
+    local name, arg = string.match(text, "^(%S+)%s*(.-)%s*$")
+    name = string.lower(name or "load")
+    if name == "diagnose" then return diagnose(player) end
+    local actions = {
+      load = "!mapload", status = "!mapstatus", stop = "!mapstop",
+      clear = "!mapclear", ["goto"] = "!mapgoto", here = "!maphere",
+      original = "!maporiginal", debug = "!mapdebug", ungroup = "!mapungroup",
+    }
+    command(player, actions[name] or "!mapload", arg ~= "" and arg or nil)
+  end)
+  registerAddonCommand("mapdebug", "Map: debug", function(player)
+    if not isHost(player) then return end
+    command(player, "!mapdebug")
+  end)
+  registerAddonCommand("mapgoto", "Map: go to map", function(player, id)
+    if not isHost(player) then return end
+    command(player, "!mapgoto", type(id) == "string" and id or nil)
+  end)
+end
+if type(event) == "function" then event("chatted", onChat) end

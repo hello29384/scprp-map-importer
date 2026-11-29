@@ -1,0 +1,14 @@
+version: 2
+
+# Dependencies are updated deliberately, not automatically. Crate upgrades can
+# change conversion output, and nothing here has been validated on a live
+# SCP:RP server yet, so Cargo and npm are left to manual decisions and review.
+updates:
+  # Action versions only: small, reviewed changes that cannot alter map output.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"

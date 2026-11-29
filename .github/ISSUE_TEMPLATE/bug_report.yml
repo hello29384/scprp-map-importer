@@ -1,0 +1,76 @@
+name: Bug report
+description: Something is broken or behaves differently than documented.
+title: ""
+labels: []
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The actual result, including any error text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: The result you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Exact reproduction steps
+      description: The smallest sequence that shows the problem. Name the command, the map file details and any settings that matter.
+      placeholder: |
+        1. Run ...
+        2. Upload ...
+        3. See ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / `!mapdebug`
+      description: For loader problems, paste the Server Addons error text produced by `!mapdebug` in game, and the matching local or Node log lines. Leave blank if the problem is not in the loader.
+      render: text
+    validations:
+      required: false
+
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: Name and version.
+      placeholder: Windows 11, Ubuntu 24.04, macOS 15 ...
+    validations:
+      required: true
+
+  - type: input
+    id: rust-version
+    attributes:
+      label: Rust version
+      description: Output of `cargo --version`.
+      placeholder: cargo 1.x.y (...)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where did it run?
+      options:
+        - Local desktop app
+        - Local server / CLI
+        - Discord bot
+        - More than one of these
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste bot tokens, Roblox API keys, map bearer tokens, tunnel tokens, the generated addon `.lua` script, `.env` contents or uploaded map files. A map token inside an addon lets anyone download that map. See [SECURITY.md](../blob/main/SECURITY.md) before attaching a log.

@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  # Called by release.yml so a tag cannot publish without these same-commit
+  # checks. A tag push also triggers the push run below; that duplicate is
+  # harmless and keeps standalone CI behaviour unchanged.
+  workflow_call:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Worker dependencies
+        working-directory: worker
+        run: npm install --no-audit --no-fund
+      - name: Worker tests
+        working-directory: worker
+        run: npm test
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace
+      - name: Release build
+        run: cargo build --release --locked -p bot
+
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Install Tk and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-venv xvfb
+      - name: Desktop tests
+        run: |
+          python3 -m venv .venv-ci
+          .venv-ci/bin/python -m pip install --disable-pip-version-check --require-hashes \
+            --only-binary=:all: --no-cache-dir -r requirements-local-app-dev.txt
+          .venv-ci/bin/python -m black --check local_app.py tests/test_local_app.py
+          xvfb-run -a .venv-ci/bin/python -m unittest discover -s tests -p 'test_local_app.py' -v
+
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust local-mode tests
+        run: cargo test --locked -p bot local::tests
+      - name: Desktop tests
+        shell: cmd
+        run: |
+          py -3 -m venv .venv-ci
+          .venv-ci\Scripts\python -m pip install --disable-pip-version-check --require-hashes ^
+            --only-binary=:all: --no-cache-dir -r requirements-local-app.txt
+          .venv-ci\Scripts\python -m unittest discover -s tests -p 'test_local_app.py' -v
