@@ -1156,14 +1156,20 @@ mod tests {
     /// needs a lock. Where it is unavailable (non-Linux), fall back to the live
     /// value, which is correct whenever no scope is active.
     fn initial_path() -> Option<std::ffi::OsString> {
-        if let Ok(block) = fs::read("/proc/self/environ") {
-            for entry in block.split(|byte| *byte == 0) {
-                if let Some(value) = entry.strip_prefix(b"PATH=") {
-                    use std::os::unix::ffi::OsStrExt;
-                    return Some(std::ffi::OsStr::from_bytes(value).to_os_string());
+        #[cfg(unix)]
+        {
+            if let Ok(block) = fs::read("/proc/self/environ") {
+                for entry in block.split(|byte| *byte == 0) {
+                    if let Some(value) = entry.strip_prefix(b"PATH=") {
+                        use std::os::unix::ffi::OsStrExt;
+                        return Some(std::ffi::OsStr::from_bytes(value).to_os_string());
+                    }
                 }
             }
         }
+        // Windows has no /proc; the live value is the initial one unless a
+        // scope is active, and scopes rebuild from the snapshot rather than
+        // reading this back.
         std::env::var_os("PATH")
     }
 
@@ -1186,14 +1192,28 @@ mod tests {
     /// find it: a bare name needs the executable bit, a name with a slash does
     /// not.
     fn which_git(path: std::ffi::OsString) -> Option<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         std::env::split_paths(&path)
-            .map(|dir| dir.join("git"))
+            .map(|dir| dir.join(if cfg!(windows) { "git.exe" } else { "git" }))
             .find(|candidate| {
                 fs::metadata(candidate)
-                    .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                    .map(|meta| meta.is_file() && is_executable(&meta))
                     .unwrap_or(false)
             })
+    }
+
+    /// `execvp`'s notion of "runnable": the executable bits on Unix; on Windows
+    /// `PATHEXT` decides, and a `.exe` found in `PATH` is runnable.
+    fn is_executable(meta: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            true
+        }
     }
 
     /// Whether `path` lies inside any test sandbox (`<name>-<pid>-<nonce>-...`,
