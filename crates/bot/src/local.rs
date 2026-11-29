@@ -641,16 +641,31 @@ async fn prepare_private_dir(path: &Path) -> Result<(), String> {
             .map_err(|e| format!("securing {} failed: {e}", path.display()))?;
     }
     #[cfg(windows)]
-    secure_windows_path(path.to_path_buf(), true).await?;
-    let ignore = path.join(".gitignore");
+    {
+        // On Windows the ACL is tightened after the `.gitignore` exists: the
+        // restricted descriptor strips the inherited entry that lets the
+        // creating user write inside the directory, so securing first makes
+        // the write below fail with "Access is denied".
+        let ignore = path.join(".gitignore");
+        write_private_ignore(&ignore).await?;
+        secure_windows_path(path.to_path_buf(), true).await?;
+    }
+    #[cfg(not(windows))]
+    write_private_ignore(&path.join(".gitignore")).await?;
+    reject_tracked_data(path).await?;
+    Ok(())
+}
+
+/// The `.gitignore` that keeps a data folder out of any enclosing repository.
+async fn write_private_ignore(ignore: &Path) -> Result<(), String> {
     let desired = b"*\n!.gitignore\n";
-    if tokio::fs::read(&ignore).await.ok().as_deref() != Some(desired) {
+    if tokio::fs::read(ignore).await.ok().as_deref() != Some(desired) {
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         options.mode(0o600);
         let mut file = options
-            .open(&ignore)
+            .open(ignore)
             .await
             .map_err(|e| format!("creating {} failed: {e}", ignore.display()))?;
         use tokio::io::AsyncWriteExt;
@@ -661,7 +676,6 @@ async fn prepare_private_dir(path: &Path) -> Result<(), String> {
             .await
             .map_err(|e| format!("syncing {} failed: {e}", ignore.display()))?;
     }
-    reject_tracked_data(path).await?;
     Ok(())
 }
 
