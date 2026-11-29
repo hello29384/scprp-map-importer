@@ -659,7 +659,10 @@ async fn prepare_private_dir(path: &Path) -> Result<(), String> {
 /// The `.gitignore` that keeps a data folder out of any enclosing repository.
 async fn write_private_ignore(ignore: &Path) -> Result<(), String> {
     let desired = b"*\n!.gitignore\n";
-    if tokio::fs::read(ignore).await.ok().as_deref() != Some(desired) {
+    if tokio::fs::read(ignore).await.ok().as_deref() == Some(desired) {
+        return Ok(());
+    }
+    let write = || async {
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -675,8 +678,26 @@ async fn write_private_ignore(ignore: &Path) -> Result<(), String> {
         file.sync_all()
             .await
             .map_err(|e| format!("syncing {} failed: {e}", ignore.display()))?;
+        Ok::<(), String>(())
+    };
+    match write().await {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            // The folder's ACL is already restricted (a previous run secured
+            // it), and on Windows a file that predates that descriptor can be
+            // readable but not writable. Grant the current user the file
+            // explicitly and try once more rather than failing the run.
+            #[cfg(windows)]
+            {
+                secure_windows_path(ignore.to_path_buf(), false).await?;
+                write().await
+            }
+            #[cfg(not(windows))]
+            {
+                Err(first)
+            }
+        }
     }
-    Ok(())
 }
 
 /// Strip credentials and tunnel configuration from a child environment.
