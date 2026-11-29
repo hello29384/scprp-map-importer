@@ -803,3 +803,13 @@ without checking what they contain. See [SECURITY.md](SECURITY.md).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Want to support our project?
+-We cant upkeep our servers forever, in order to make sure you get everything safe and sound, donations are greatly appreciated at:
+- BTC: `bc1q5jpctu3pueeaawel69r23r4dd90t5ew8n5swpe`
+- ETH: `0x55ad184F238B6bFf7eFC5c552ACD783C6C3B877d`
+- USDT: `0x55ad184F238B6bFf7eFC5c552ACD783C6C3B877d`
+- XRP: `rE1RArRxeiGE461SgmTUPeAqPE26i9NFZY`
+- SOL: `CakYFnwReiPjMs2ZthFRpdW3WZD2iyFSkaeMAU2Aq4iQ`
+- TRON: `TL6ecSLtJgNRHxcsvYPjTP5XEerFHCYXQp`
+- BNB: `0x55ad184F238B6bFf7eFC5c552ACD783C6C3B877d`
