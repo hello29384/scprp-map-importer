@@ -25,17 +25,21 @@ jobs:
           - os: ubuntu-latest
           - os: windows-latest
           - os: macos-latest
-    env:
-      # The checked-out tree is a Git repository, and the app refuses to write
-      # an addon into one unless it is inside the private data folder. The
-      # results therefore live outside $GITHUB_WORKSPACE, under the runner's
-      # temp directory: an absolute path with no '..' segment, which Windows
-      # tools such as icacls handle.
-      E2E_HOME: ${{ runner.temp }}/e2e
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
+      # The checked-out tree is a Git repository, and the app refuses to write
+      # an addon into one unless it is inside the private data folder. Results
+      # therefore live outside $GITHUB_WORKSPACE, on an absolute path under
+      # RUNNER_TEMP: no '..' segment, which icacls and the artifact upload both
+      # reject. Set here rather than in a job-level env, where runner context
+      # is not available.
+      - name: Choose a results directory
+        shell: bash
+        run: echo "E2E_HOME=$RUNNER_TEMP/e2e" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
