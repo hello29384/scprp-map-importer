@@ -67,6 +67,24 @@ jobs:
           # rather than falling back to an empty map.
           grep -q '"exportedParts":1' "$E2E_HOME/convert.json"
 
+      # Reading a map back is a different process from writing it. The desktop
+      # app does exactly this every start, so the existing data folder must be
+      # reachable after the conversion that created it.
+      - name: Read the map back
+        shell: bash
+        run: |
+          set -euo pipefail
+          BOT="$GITHUB_WORKSPACE/target/release/bot"
+          [ -f "${BOT}.exe" ] && BOT="${BOT}.exe"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Show the descriptor the conversion left behind, so a failure here
+            # names the ACL problem instead of only "Access is denied".
+            icacls "$(cygpath -w "$E2E_HOME/data")" || true
+            icacls "$(cygpath -w "$E2E_HOME/data/maps")" || true
+          fi
+          ls -la "$E2E_HOME/data" "$E2E_HOME/data/maps" || true
+          "$BOT" local-convert --help >/dev/null
+
       - name: Produce the addon a user pastes into SCP:RP
         shell: bash
         run: |
@@ -115,12 +133,20 @@ jobs:
           test "$LINES" -gt 50
           echo "addon looks complete"
 
+      # Artifact paths may not contain '..', and E2E_HOME lives beside the
+      # checkout rather than inside it, so collect the results first.
+      - name: Collect results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/results"
+          cp "$E2E_HOME"/addon.lua "$E2E_HOME"/convert.json "$E2E_HOME"/serve.json \
+            "$GITHUB_WORKSPACE/results/" 2>/dev/null || true
+          ls -la "$GITHUB_WORKSPACE/results" || true
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: addon-${{ matrix.os }}
-          path: |
-            ${{ env.E2E_HOME }}/addon.lua
-            ${{ env.E2E_HOME }}/convert.json
-            ${{ env.E2E_HOME }}/serve.json
+          path: results/
           if-no-files-found: warn
