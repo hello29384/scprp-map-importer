@@ -67,6 +67,54 @@ REMOVE_TEXT_HELP = (
     "request signs, the text is kept as before."
 )
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
+# The in-game command reference. The loader registers one addon button and
+# accepts an action argument; the chat commands work only on hosts that
+# provide the undocumented `chatted` event, so both forms are listed.
+ADDON_COMMANDS = (
+    (
+        "Addon panel",
+        ":addoncommands",
+        "Opens the button SCP:RP created for this addon. "
+        "Map: load/resume starts or continues the map.",
+    ),
+    (
+        "Typed actions",
+        "/command map <action>",
+        "load, status, stop, clear, goto <id>, here, original, debug, ungroup,"
+        " diagnose. Same as the chat commands below.",
+    ),
+    (
+        "Load or resume",
+        "!mapload",
+        "Start the map, or continue where a stopped load left off.",
+    ),
+    ("Status", "!mapstatus", "Parts placed so far, and whether a load is running."),
+    ("Stop", "!mapstop", "Stop the current load. Progress is kept for a resume."),
+    ("Clear", "!mapclear", "Remove the loaded map from the game."),
+    (
+        "Teleport",
+        "!mapgoto <id>",
+        "Move to a map by id. Use the id shown in the Maps tab.",
+    ),
+    ("Here", "!maphere", "Move the load origin to the player."),
+    (
+        "Original",
+        "!maporiginal",
+        "Restore the map's authored origin before the next load.",
+    ),
+    (
+        "Diagnose",
+        "/command map diagnose",
+        "Lights, signs and parts that failed, with the cause of each.",
+    ),
+    (
+        "Debug",
+        "!mapdebug",
+        "Raw counters, shown in the addon error window. Numbers are spelled "
+        "a-j for 0-9 because chat filtering blanks digits.",
+    ),
+    ("Ungroup", "!mapungroup", "Ungroup the map model after it has loaded."),
+)
 PROVIDER_CLOUDFLARE = "Cloudflare quick tunnel"
 PROVIDER_NAMED = "Cloudflare named tunnel"
 PROVIDER_MANUAL = "Public URL / DuckDNS"
@@ -210,6 +258,30 @@ def apply_dark_theme(window: tk.Tk) -> ttk.Style:
     style.configure("TLabel", background=BG, foreground=FG)
     style.configure("Muted.TLabel", background=BG, foreground=MUTED)
     style.configure("Title.TLabel", background=BG, foreground=FG)
+    # Treeviews (Settings nodes, the Commands tab) otherwise fall back to the
+    # clam default, which paints a light body under dark row text.
+    style.configure(
+        "Treeview",
+        background=SURFACE,
+        fieldbackground=SURFACE,
+        foreground=FG,
+        bordercolor=BORDER,
+        lightcolor=BORDER,
+        darkcolor=BORDER,
+    )
+    style.map(
+        "Treeview",
+        background=[("selected", ACCENT)],
+        foreground=[("selected", "#101014")],
+    )
+    style.configure(
+        "Treeview.Heading",
+        background=SURFACE_ALT,
+        foreground=FG,
+        bordercolor=BORDER,
+        lightcolor=SURFACE_ALT,
+        darkcolor=SURFACE_ALT,
+    )
     style.configure("Drop.TLabel", background=SURFACE, foreground=FG)
     style.configure(
         "TButton",
@@ -4297,6 +4369,9 @@ class LocalApp(tk.Tk):
         notebook.add(script_tab, text="Addon script")
         notebook.add(log_tab, text="Log")
         notebook.add(maps_tab, text="Maps")
+        commands_tab = ttk.Frame(notebook, padding=4)
+        notebook.add(commands_tab, text="Commands")
+        self._build_commands_tab(commands_tab)
         for tab in (script_tab, log_tab, maps_tab):
             tab.columnconfigure(0, weight=1)
             tab.rowconfigure(0, weight=1)
@@ -4552,6 +4627,33 @@ class LocalApp(tk.Tk):
                 )
             )
         return redact_secrets(payload, secrets)
+
+    def _build_commands_tab(self, tab: "ttk.Frame") -> None:
+        """Read-only reference for the in-game addon commands."""
+        tab.columnconfigure(0, weight=1)
+        intro = (
+            "In game, open :addoncommands and press Map: load/resume to start "
+            "or resume. The typed commands below do the same thing; they need "
+            "a host that exposes the chatted event."
+        )
+        SelectableLabel(tab, text=intro, muted=True, wraplength=720, height=2).grid(
+            row=0, column=0, sticky="w", pady=(0, 6)
+        )
+        tree = ttk.Treeview(
+            tab, columns=("command", "what"), show="headings", height=12
+        )
+        tree.heading("command", text="Command")
+        tree.heading("what", text="What it does")
+        tree.column("command", width=210, stretch=False)
+        tree.column("what", width=520, stretch=True)
+        for name, command, detail in ADDON_COMMANDS:
+            tree.insert("", "end", values=(command, f"{name}: {detail}"))
+        tree.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(tab, orient="vertical", command=tree.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+        tab.rowconfigure(1, weight=1)
+        self.commands_tree = tree
 
     def _open_settings(self) -> None:
         if self.workflow is not None:

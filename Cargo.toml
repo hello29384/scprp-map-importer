@@ -5,7 +5,7 @@ members = ["crates/rbx-map", "crates/lua-obfuscate", "crates/bot", "crates/loade
 # Shared package metadata. Crates inherit it with the `.workspace = true`
 # fields; keep version bumps and the Rust floor here only.
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 license = "MIT"
 repository = "https://github.com/hello29384/scprp-map-importer"
 readme = "README.md"
