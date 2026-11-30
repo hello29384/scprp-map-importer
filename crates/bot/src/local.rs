@@ -543,11 +543,11 @@ async fn secure_windows_path(path: PathBuf, recursive: bool) -> Result<(), Strin
         let mut command = std::process::Command::new(format!(r"{system_root}\System32\icacls.exe"));
         // `/inheritance:r` removes every inherited entry, which on a hosted
         // runner also removes the one that lets the process which owns the
-        // folder read it back: the ACL ended up granting only the
-        // machine-qualified account, so the next process was denied. The
-        // inherited entries that come from the parent are kept and the current
-        // user is granted explicitly, so both the owner and the named account
-        // can work with the folder while nobody else can.
+        // folder read it back, and the Windows convert job then failed with
+        // "Access is denied" reading its own data. Inherited entries from the
+        // parent are therefore kept and the current user is granted
+        // explicitly. That means the folder is not current-user-only when the
+        // parent grants other local users access; the docs state this.
         command.args([
             path.as_str(),
             "/grant:r",

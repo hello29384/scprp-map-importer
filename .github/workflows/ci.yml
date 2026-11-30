@@ -72,4 +72,4 @@ jobs:
           py -3 -m venv .venv-ci
           .venv-ci\Scripts\python -m pip install --disable-pip-version-check --require-hashes ^
             --only-binary=:all: --no-cache-dir -r requirements-local-app.txt
-          .venv-ci\Scripts\python -m unittest discover -s tests -p 'test_local_app.py' -v
+          .venv-ci\Scripts\python -m unittest discover -s tests -p test_local_app.py -v

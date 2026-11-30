@@ -11,7 +11,9 @@ These are engine/sandbox limits, not just missing features.
 - **Chat commands are not part of the documented API.** The loader registers
   `:addoncommands` buttons (`Map: load/resume`, `Map: status`, ...). The
   `!map...` chat commands only work on hosts that provide the undocumented
-  `chatted` event.
+  `chatted` event. Whether a real host displays all ten registrations is
+  unverified — it may keep only one or overwrite earlier ones; the combined
+  load/resume button and its typed actions remain the fallback.
 - **No Terrain editing.** `Terrain:FillBlock` and `WriteVoxels` fail. Terrain is
   rebuilt as mesh Parts + invisible collider Parts.
 - **No arbitrary MeshParts.** Addons cannot set `MeshPart.MeshId`; mesh-less

@@ -80,8 +80,9 @@ environments, settings, logs, the data folder, or the addon; this requires
 cloudflared 2025.4.0+ and the version is checked before startup. POSIX token
 directory/file modes are `0700`/`0600`; Windows uses current-user-only DACLs.
 On Unix, data/settings directories are `0700`, files/addons are `0600`, and
-launchers use `umask 077`; Windows data/settings/addon paths are also
-current-user-only. Child environments strip every `TUNNEL_*`, `CLOUDFLARE_*` and
+launchers use `umask 077`; on Windows those paths are granted to the current
+user, while permissions inherited from the parent folder remain. Child
+environments strip every `TUNNEL_*`, `CLOUDFLARE_*` and
 `CF_*` variable plus `ROBLOX_API_KEY`, `DISCORD_TOKEN`, `DUCKDNS_TOKEN`, `SECRET_ID` and `SESSION_TOKEN_ID`, and
 tunnel processes run with `--loglevel info` without ambient tunnel log/debug
 config.
@@ -614,40 +615,56 @@ another user's map). Maps stored before multi-server/ownership support
 
 Create one server addon, paste the whole `.lua` file the bot gave you, and
 click **ADD ADDON** (not Run Once). The official SCP:RP API exposes commands
-through the addon-commands panel:
+through the addon-commands panel. As the host, open `:addoncommands`; the
+loader registers ten buttons:
 
-- `:addoncommands` → **Map: load/resume** is the single button; it starts or
-  resumes the load.
-- The dispatcher takes an action for everything else:
-  `/command map status`, `/command map stop`, `/command map clear`,
-  `/command map goto`, `/command map here`, `/command map original`,
-  `/command map debug`, `/command map diagnose`.
+| Button | What it does |
+| --- | --- |
+| **Map: load/resume** | Start the map or resume a stopped load. Also accepts a typed action: `/command map status`, `stop`, `clear`, `goto <id>`, `here`, `original`, `debug`, `diagnose`, `ungroup`. |
+| **Map: status** | Load progress as a percentage (0–100); 0 when no map is loaded. |
+| **Map: stop** | Stop the current load; progress is kept for a resume. |
+| **Map: clear** | Remove the loaded map from the game. |
+| **Map: go to map** | Teleport to a map by id — supply the id shown in the app's **Maps** tab. With no id it falls back to the loaded map's current placement. No other button needs an argument. |
+| **Map: place here** | Set the next load's origin to the host's position. |
+| **Map: original position** | Restore the authored origin before the next load. |
+| **Map: debug** | Raw load counters in the Server Addons error window. |
+| **Map: diagnose** | Report `http`, `jsonDecode` and `task.spawn` plus a `/v1/manifest` probe in the error log. |
+| **Map: ungroup** | Flatten the import after it has loaded. |
 
-The older chat commands are kept only for hosts that still provide the
-undocumented `chatted` event:
+Whether a real host shows all ten registrations is unverified — a host may
+keep only one command or overwrite earlier ones. The original **Map:
+load/resume** button still accepts the typed actions above, and the older
+`!map...` chat commands remain for hosts that provide the undocumented
+`chatted` event:
 
 - `!mapload` — load (or resume) the map.
 - `!mapstop` — pause. `!mapclear` — remove imported parts. `!mapstatus` — show progress.
 - `!mapungroup` — flatten the import: move every part out of its Model/Folder
   and remove the groups.
-- `!maphere` / `!maporiginal` — set/reset origin. `!mapgoto` — teleport to it.
-- `!mapdebug` — show load details (parts loaded, lights made/failed and the
-  first light error) in the Server Addons error window. Numbers are spelled
-  with letters, `a` = 0 … `j` = 9 (so `cea` = 240), because that window's
-  filter blanks messages with numbers in them.
+- `!maphere` / `!maporiginal` — set/reset origin. `!mapgoto <id>` — teleport
+  to the map with that id; without an id it teleports to the loaded map's
+  current placement (the `!maphere` target if one was set).
+- `!mapdebug` — show load details (parts loaded, stage, request/retry state,
+  lights made/failed, signs built/failed, parts failed and cause flags) in the
+  Server Addons error window. Numbers are spelled with letters, `a` = 0 …
+  `j` = 9 (so `cea` = 240), because that window's filter blanks messages with
+  numbers in them.
 
-`/command map debug` intentionally throws an error to print those stats;
-seeing `"error" called (parts a of a ...)` in the log is normal and does not
-load anything. Use the **Map: load/resume** button to start a load and
-`/command map status` for progress.
+`/command map debug` and the **Map: debug** button intentionally throw an
+error to print those stats; seeing `"error" called (parts a of a ...)` in the
+log is normal and does not load anything. Use **Map: load/resume** to start a
+load and **Map: status** (or `/command map status`) for progress.
 
-`/command map diagnose` reports whether `http`, `jsonDecode` and `task.spawn`
-exist and tests `/v1/manifest`; it intentionally throws the result into the
-Server Addons log. Use it when the bot log shows no HTTP requests.
+`/command map diagnose` and the **Map: diagnose** button report whether
+`http`, `jsonDecode` and `task.spawn` exist and test `/v1/manifest`; they
+intentionally throw the result into the Server Addons log. Use them when the
+bot log shows no HTTP requests.
 
 The addon is silent apart from load progress, shown to the host as a bare
-percentage in steps of 5 (`0` … `100`; no `%` sign, which the chat filter tags). It prints nothing and shows no errors; if a load stalls, run
-`!mapstatus` to see where it stopped, then `!mapload` to resume.
+percentage in steps of 5 (`0` … `100`; no `%` sign, which the chat filter tags).
+In normal operation it prints nothing and shows no errors (the debug and
+diagnose controls deliberately throw their reports); if a load stalls, use
+**Map: status** to see where it stopped, then **Map: load/resume** to resume.
 
 ### What gets imported
 

@@ -175,7 +175,9 @@ jobs:
             scprp-map-importer-windows-amd64.exe > checksums.txt
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/scprp-map-importer-linux-amd64
+            dist/scprp-map-importer-windows-amd64.exe
+            dist/checksums.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
-

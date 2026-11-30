@@ -129,8 +129,10 @@ The local app does not weaken the map API's authentication:
   secret sentinel references are dropped only after every reader exits, so
   buffered output and shutdown echoes are redacted.
 - On Unix, data/settings directories are `0700` and files, including addons, are
-  `0600`. On Windows, data/settings/addon paths get a current-user-only DACL via
-  `icacls`. The Python runtime dependency is hash-pinned and installed with
+  `0600`. On Windows, the current user is granted full control of the
+  data/settings/addon paths via `icacls`; entries inherited from the parent
+  folder are kept, so privacy there depends on the parent (normally the user's
+  profile). The Python runtime dependency is hash-pinned and installed with
   `--require-hashes --only-binary=:all: --no-cache-dir`.
 - Local conversion stdout returns map metadata, not the map bearer token. The
   token stays in private map metadata and the final addon.

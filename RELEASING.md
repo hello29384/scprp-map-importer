@@ -33,15 +33,15 @@ here, deliberately, not by a workflow.
 3. Tag and push the tag:
 
    ```sh
-   git tag -a v1.0.0 -m "scprp-map-importer 1.0.0"
-   git push origin v1.0.0
+   git tag -a v1.2.0 -m "scprp-map-importer 1.2.0"
+   git push origin v1.2.0
    ```
 
 4. Watch the run, then check the release page:
 
    ```sh
    gh run watch --repo hello29384/scprp-map-importer
-   gh release view v1.0.0 --repo hello29384/scprp-map-importer
+   gh release view v1.2.0 --repo hello29384/scprp-map-importer
    ```
 
 ## What the release contains
@@ -56,11 +56,10 @@ second download. Double-click it; on Linux make it executable first
 - `scprp-map-importer-windows-amd64.exe`
 - `checksums.txt` covering both.
 
-The `bot-*` binaries and the `local-app-*.tar.gz`/`.zip` source archives are
-still built by the workflow as artifacts, but they are not attached: the bot is
-already inside each executable, and offering both invited the question of which
-file to download. Anyone wanting the converter on its own, or the source, can
-build it from the repository.
+The `bot-*` binaries are still built by the workflow as artifacts, but they are
+not attached: the bot is already inside each executable, and offering both
+invited the question of which file to download. Anyone wanting the converter on
+its own can build it from the repository.
 
 There is no macOS executable; macOS users run the app from source.
 
@@ -94,8 +93,8 @@ The release job needs `build`, `package-desktop`, `verify` (CI) and
 problem and moving the tag is safe:
 
 ```sh
-git tag -d v1.0.0
-git push origin :refs/tags/v1.0.0
+git tag -d v1.2.0
+git push origin :refs/tags/v1.2.0
 # fix, commit, then tag again
 ```
 
@@ -104,8 +103,9 @@ release page and any downloaded checksums reference it.
 
 ## Building on a machine without GitHub Actions
 
-Actions is disabled on this repository (billing), so a release is built and
-attached from a working machine. These are the steps that replace the
+Actions is enabled on this repository, so a tag push builds and publishes the
+release. If you need to build on a machine without GitHub Actions, these are the
+steps that replace the
 `build` job; each one refuses rather than half-finishing.
 
 ### The Windows bot, cross-built on Linux
@@ -147,7 +147,7 @@ release.
 
 ### The desktop app source
 
-    scripts/package_source.sh v1.0.0
+    scripts/package_source.sh v1.2.0
 
 Reproduces the `package-desktop-source` step locally: same file list, same
 exclusions, same archive names. It refuses a dirty tree or a tag that is not
@@ -155,7 +155,7 @@ exclusions, same archive names. It refuses a dirty tree or a tag that is not
 
 ### Attaching
 
-    gh release create v1.0.0 --repo <owner>/<repo> --title ... --notes ... \
+    gh release create v1.2.0 --repo <owner>/<repo> --title ... --notes ... \
       <assets...>
 
 Then download your own assets back, check `sha256sum -c checksums.txt`, and run

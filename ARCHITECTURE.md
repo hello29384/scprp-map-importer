@@ -125,8 +125,9 @@ request starting mid-page (a resumed load) gets the rest of that page.
 ## Addon lifecycle
 
 1. The script is pasted into an SCP:RP server addon and enabled continuously.
-2. Startup builds baked sign parts (text can only be set at startup) and
-   registers the chat command handler.
+2. Startup builds baked sign parts (text can only be set at startup),
+   registers ten `:addoncommands` buttons (each routing into the same
+   `command()` dispatcher) and, when `event` exists, the `chatted` handler.
 3. `!mapload` fetches the manifest, then pages/batches, building parts under a
    20 ms/frame budget and prefetching ahead.
 4. Each row is styled, decorated (mesh, decals, lights, SurfaceGuis), placed in

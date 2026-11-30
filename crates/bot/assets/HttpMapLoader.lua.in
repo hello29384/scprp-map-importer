@@ -1746,10 +1746,8 @@ local function diagnose(player)
 end
 
 if type(registerAddonCommand) == "function" then
-  -- One button avoids hosts that keep only one command or overwrite earlier
-  -- registrations. The panel button defaults to loading; typed commands pass
-  -- an action (`/command map status`, `/command map diagnose`, etc.).
-  registerAddonCommand("map", "Map: load/resume", function(player, action)
+  -- Keep the original load/resume button and typed actions for compatibility.
+  protect(registerAddonCommand, "map", "Map: load/resume", function(player, action)
     if not isHost(player) then return end
     local text = string.match(tostring(action or "load"), "^%s*(.-)%s*$")
     local name, arg = string.match(text, "^(%S+)%s*(.-)%s*$")
@@ -1762,13 +1760,41 @@ if type(registerAddonCommand) == "function" then
     }
     command(player, actions[name] or "!mapload", arg ~= "" and arg or nil)
   end)
-  registerAddonCommand("mapdebug", "Map: debug", function(player)
+  protect(registerAddonCommand, "mapdebug", "Map: debug", function(player)
     if not isHost(player) then return end
     command(player, "!mapdebug")
   end)
-  registerAddonCommand("mapgoto", "Map: go to map", function(player, id)
+  protect(registerAddonCommand, "mapgoto", "Map: go to map", function(player, id)
     if not isHost(player) then return end
     command(player, "!mapgoto", type(id) == "string" and id or nil)
+  end)
+  protect(registerAddonCommand, "mapdiagnose", "Map: diagnose", function(player)
+    if not isHost(player) then return end
+    return diagnose(player)
+  end)
+  protect(registerAddonCommand, "mapungroup", "Map: ungroup", function(player)
+    if not isHost(player) then return end
+    command(player, "!mapungroup")
+  end)
+  protect(registerAddonCommand, "mapstatus", "Map: status", function(player)
+    if not isHost(player) then return end
+    command(player, "!mapstatus")
+  end)
+  protect(registerAddonCommand, "mapstop", "Map: stop", function(player)
+    if not isHost(player) then return end
+    command(player, "!mapstop")
+  end)
+  protect(registerAddonCommand, "mapclear", "Map: clear", function(player)
+    if not isHost(player) then return end
+    command(player, "!mapclear")
+  end)
+  protect(registerAddonCommand, "maphere", "Map: place here", function(player)
+    if not isHost(player) then return end
+    command(player, "!maphere")
+  end)
+  protect(registerAddonCommand, "maporiginal", "Map: original position", function(player)
+    if not isHost(player) then return end
+    command(player, "!maporiginal")
   end)
 end
 if type(event) == "function" then event("chatted", onChat) end

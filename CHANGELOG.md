@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0
+
+- The addon now registers ten `:addoncommands` entries instead of one:
+  **Map: load/resume**, **status**, **stop**, **clear**, **go to map**,
+  **place here**, **original position**, **debug**, **diagnose** and
+  **ungroup**. The combined button keeps its typed actions
+  (`/command map status`, `... goto <id>`, and so on), and the `!map...` chat
+  commands remain for hosts that provide the undocumented `chatted` event.
+- Each registration is isolated, so a host that rejects one command cannot
+  prevent the remaining buttons or the chat fallback from being set up.
+- Whether a real host displays all ten registrations is not yet verified; some
+  have been reported to keep only one command or overwrite earlier ones.
+- Windows: the data folder is granted to the current user by SID parsed from
+  `whoami /user`, with inherited entries kept so the owning process can still
+  read the folder back.
+
 ## 0.1.0
 
 - Generated addons now leave sign text out by default. Opt in with `signs:True`

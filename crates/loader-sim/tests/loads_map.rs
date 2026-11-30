@@ -111,12 +111,15 @@ fn addon_commands_trigger_the_same_load_as_a_chat_command() {
         .load("return _addon_command_ids()")
         .eval()
         .expect("commands registered");
-    assert!(ids.iter().any(|id| id == "map"), "{ids:?}");
-    assert!(ids.iter().any(|id| id == "mapdebug"), "{ids:?}");
-    assert!(ids.iter().any(|id| id == "mapgoto"), "{ids:?}");
-    assert!(!ids.iter().any(|id| id == "maphere"), "{ids:?}");
+    // Every map action is exposed as its own button, including `maphere`.
+    for id in [
+        "map", "mapclear", "mapdebug", "mapdiagnose", "mapgoto", "maphere",
+        "maporiginal", "mapstatus", "mapstop", "mapungroup",
+    ] {
+        assert!(ids.iter().any(|found| found == id), "missing button `{id}`: {ids:?}");
+    }
 
-    // The single button defaults to loading when no action is supplied.
+    // The combined button still defaults to loading when no action is supplied.
     lua.load(r#"_command("map", "Host")"#)
         .exec()
         .expect("dispatcher runs");

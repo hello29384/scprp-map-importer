@@ -67,15 +67,74 @@ REMOVE_TEXT_HELP = (
     "request signs, the text is kept as before."
 )
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
-# The in-game command reference. The loader registers one addon button and
-# accepts an action argument; the chat commands work only on hosts that
-# provide the undocumented `chatted` event, so both forms are listed.
+# The in-game command reference. The loader registers ten `:addoncommands`
+# buttons (the combined load/resume button plus one per action). Whether a real
+# host exposes every registration is unverified — it may keep only one command
+# or overwrite earlier ones — so the original button's typed actions and the
+# `!map...` chat commands (hosts with the undocumented `chatted` event) remain
+# as fallbacks. `Map: go to map` is the only control whose purpose needs a
+# map id; without one it falls back to the loaded map's current placement.
 ADDON_COMMANDS = (
     (
         "Addon panel",
         ":addoncommands",
-        "Opens the button SCP:RP created for this addon. "
-        "Map: load/resume starts or continues the map.",
+        "Opens the Map: buttons SCP:RP created for this addon. Ten are "
+        "registered; the individual ones are listed below.",
+    ),
+    (
+        "Load or resume button",
+        "Map: load/resume",
+        "Starts or continues the map. Also accepts a typed action: status, "
+        "stop, clear, goto <id>, here, original, debug, diagnose, ungroup.",
+    ),
+    (
+        "Status button",
+        "Map: status",
+        "Load progress as a percentage (0-100); 0 when no map is loaded.",
+    ),
+    (
+        "Stop button",
+        "Map: stop",
+        "Stop the current load. Progress is kept for a resume.",
+    ),
+    (
+        "Clear button",
+        "Map: clear",
+        "Remove the loaded map from the game.",
+    ),
+    (
+        "Go to map button",
+        "Map: go to map",
+        "Teleport using the map id from the Maps tab. With no id it falls "
+        "back to the loaded map's current placement; no other button needs an "
+        "argument.",
+    ),
+    (
+        "Place here button",
+        "Map: place here",
+        "Move the next load's origin to the player.",
+    ),
+    (
+        "Original position button",
+        "Map: original position",
+        "Restore the map's authored origin before the next load.",
+    ),
+    (
+        "Debug button",
+        "Map: debug",
+        "Raw counters, shown in the addon error window. Numbers are spelled "
+        "a-j for 0-9 because chat filtering blanks digits.",
+    ),
+    (
+        "Diagnose button",
+        "Map: diagnose",
+        "Reports http, jsonDecode, task.spawn and a manifest probe in the "
+        "Server Addons error window.",
+    ),
+    (
+        "Ungroup button",
+        "Map: ungroup",
+        "Ungroup the map model after it has loaded.",
     ),
     (
         "Typed actions",
@@ -84,36 +143,46 @@ ADDON_COMMANDS = (
         " diagnose. Same as the chat commands below.",
     ),
     (
-        "Load or resume",
+        "Load or resume (chat)",
         "!mapload",
         "Start the map, or continue where a stopped load left off.",
     ),
-    ("Status", "!mapstatus", "Parts placed so far, and whether a load is running."),
-    ("Stop", "!mapstop", "Stop the current load. Progress is kept for a resume."),
-    ("Clear", "!mapclear", "Remove the loaded map from the game."),
     (
-        "Teleport",
-        "!mapgoto <id>",
-        "Move to a map by id. Use the id shown in the Maps tab.",
+        "Status (chat)",
+        "!mapstatus",
+        "Load progress as a percentage (0-100); 0 when no map is loaded.",
     ),
-    ("Here", "!maphere", "Move the load origin to the player."),
     (
-        "Original",
+        "Stop (chat)",
+        "!mapstop",
+        "Stop the current load. Progress is kept for a resume.",
+    ),
+    ("Clear (chat)", "!mapclear", "Remove the loaded map from the game."),
+    (
+        "Teleport (chat)",
+        "!mapgoto <id>",
+        "Move to a map by id from the Maps tab; without an id, go to the "
+        "loaded map's current placement (the !maphere target if one was set).",
+    ),
+    ("Here (chat)", "!maphere", "Move the load origin to the player."),
+    (
+        "Original (chat)",
         "!maporiginal",
         "Restore the map's authored origin before the next load.",
     ),
     (
-        "Diagnose",
+        "Diagnose (console)",
         "/command map diagnose",
-        "Lights, signs and parts that failed, with the cause of each.",
+        "Reports http, jsonDecode, task.spawn and a manifest probe in the "
+        "Server Addons error window.",
     ),
     (
-        "Debug",
+        "Debug (chat)",
         "!mapdebug",
         "Raw counters, shown in the addon error window. Numbers are spelled "
         "a-j for 0-9 because chat filtering blanks digits.",
     ),
-    ("Ungroup", "!mapungroup", "Ungroup the map model after it has loaded."),
+    ("Ungroup (chat)", "!mapungroup", "Ungroup the map model after it has loaded."),
 )
 PROVIDER_CLOUDFLARE = "Cloudflare quick tunnel"
 PROVIDER_NAMED = "Cloudflare named tunnel"
@@ -4632,12 +4701,22 @@ class LocalApp(tk.Tk):
         """Read-only reference for the in-game addon commands."""
         tab.columnconfigure(0, weight=1)
         intro = (
-            "In game, open :addoncommands and press Map: load/resume to start "
-            "or resume. The typed commands below do the same thing; they need "
-            "a host that exposes the chatted event."
+            "In game, open :addoncommands for the Map: buttons listed below "
+            "(ten are registered). Press Map: load/resume to start or resume; "
+            "Map: go to map takes the id shown in the app's Maps tab."
         )
         SelectableLabel(tab, text=intro, muted=True, wraplength=720, height=2).grid(
             row=0, column=0, sticky="w", pady=(0, 6)
+        )
+        caveat = (
+            "Real-host caveat: whether all ten registrations appear is "
+            "unverified — a host may keep only one command or overwrite "
+            "earlier ones. The original load/resume button with typed actions, "
+            "and the !map chat commands below (which need a host that exposes "
+            "the undocumented chatted event), remain as fallbacks."
+        )
+        SelectableLabel(tab, text=caveat, muted=True, wraplength=720, height=3).grid(
+            row=1, column=0, sticky="w", pady=(0, 6)
         )
         tree = ttk.Treeview(
             tab, columns=("command", "what"), show="headings", height=12
@@ -4648,11 +4727,11 @@ class LocalApp(tk.Tk):
         tree.column("what", width=520, stretch=True)
         for name, command, detail in ADDON_COMMANDS:
             tree.insert("", "end", values=(command, f"{name}: {detail}"))
-        tree.grid(row=1, column=0, sticky="nsew")
+        tree.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(tab, orient="vertical", command=tree.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
+        scroll.grid(row=2, column=1, sticky="ns")
         tree.configure(yscrollcommand=scroll.set)
-        tab.rowconfigure(1, weight=1)
+        tab.rowconfigure(2, weight=1)
         self.commands_tree = tree
 
     def _open_settings(self) -> None:

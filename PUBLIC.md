@@ -40,7 +40,10 @@ app, sent to your computer, or put in the addon. You never need it or see it.
    script**.
 4. Click **Copy script**. In SCP:RP, add it with **ADD ADDON** — do not use
    **Run Once**.
-5. In game, open **`:addoncommands`** and click **Map: load/resume**.
+5. In game, open **`:addoncommands`** and press **Map: load/resume**; the other
+   nine buttons each run one action. Whether a real host shows all ten
+   registrations is unverified — if only one appears, use that button's typed
+   actions.
 
 The **Maps** tab lists maps published by your install. Select one to copy its
 addon again, copy its map token, or delete it.
@@ -105,7 +108,7 @@ import.
 | `Unauthorized` / `Automatic activation was refused by the node.` (401) | The session was rejected or revoked, or a code was invalid. The app re-activates automatically; if it keeps failing, check the Node URL in Settings and report it through GitHub issues. |
 | `Could not reach the map node. Check the Node URL in Settings.` | Network/DNS problem or the node is down. Check your connection and retry; if the address is wrong, fix or replace it in **Settings → Nodes**. |
 | `could not convert map` / `Conversion failed` (500) | The node could not convert that file. Check the **Log** tab, retry, and report a reproducible failure. |
-| Addon pasted but the map does not load | Make sure you used **ADD ADDON**, then open **`:addoncommands`** and click **Map: load/resume**. |
+| Addon pasted but the map does not load | Make sure you used **ADD ADDON**, then open **`:addoncommands`** and press **Map: load/resume** (or **Map: diagnose**). If only one button appears, use **Map: load/resume** with a typed action. |
 
 For anything else, open an issue on the project's GitHub issue tracker:
 <https://github.com/hello29384/scprp-map-importer/issues>. The app's **Diagnostics**

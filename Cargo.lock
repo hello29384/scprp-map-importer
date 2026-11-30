@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "bot"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -965,7 +965,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "loader-sim"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "lua-obfuscate",
  "mlua",
@@ -995,7 +995,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lua-obfuscate"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "lua-src"
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-map"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "geo",
  "miniz_oxide",

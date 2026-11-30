@@ -55,7 +55,10 @@ same local setup and launches the app.
 3. When ready, the complete addon script appears in **Addon script**.
 4. Click **Copy script** and paste it into an SCP:RP server addon. Use
    **ADD ADDON**, not **Run Once**.
-5. In game, open `:addoncommands` and click **Map: load/resume**.
+5. In game, open `:addoncommands` and press **Map: load/resume**; each other
+   action has its own button (**status**, **stop**, **clear**, **go to map**,
+   **place here**, **original position**, **debug**, **diagnose**,
+   **ungroup**). Whether a real host shows all ten registrations is unverified.
 6. Keep the app and tunnel online until the map finishes loading. **Stop**
    shuts down the server and tunnel cleanly.
 
@@ -270,8 +273,9 @@ internet.
   before clearing the in-memory secret sentinels, so buffered shutdown echoes
   are redacted too.
 - On Unix, data/settings directories are `0700` and files, including addons, are
-  `0600`. On Windows, data/settings/addon paths get a current-user-only DACL via
-  `icacls`. The Python runtime dependency is hash-pinned and installed with
+  `0600`. On Windows, the current user is granted full control via `icacls`,
+  while permissions inherited from the parent folder remain. The Python runtime
+  dependency is hash-pinned and installed with
   `--require-hashes --only-binary=:all: --no-cache-dir`.
 - Local conversion stdout reports map metadata but not the bearer token. The
   token stays in private map metadata and the final addon.
@@ -302,7 +306,8 @@ never the map id or its content — for up to 7 days. See
 files live in OS temporary storage instead and are removed after use. The app
 never deletes the data/settings folders automatically. On Unix, settings and
 data use private permissions (`0700` directories, `0600` files); on Windows,
-they use current-user-only DACLs. Keep them on a private, encrypted volume if
+the current user is granted full control while permissions inherited from the
+parent folder remain. Keep them on a private, encrypted volume if
 the map or account is sensitive.
 
 A custom data folder gets a private nested `.gitignore` containing `*` and

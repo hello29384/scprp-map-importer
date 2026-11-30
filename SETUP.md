@@ -265,11 +265,14 @@ uses the same rate-limit default.
    > **RUN ONCE** button is a one-shot test capped at 10 seconds
    > (`MAX EXECUTION TIME: 10s` / `Timeout >= 1?: false`). The loader needs
    > the persistent addon so it can stream the map pages over time.
-4. As the server host, open `:addoncommands` and select **Map: load/resume**
-   (or run `/command mapload`). It defaults to loading; for the other actions
-   use `/command map status`, `/command map stop`, `/command map clear`, or
-   `/command map diagnose`. The older `!mapload` chat command only works on
-   hosts that provide the undocumented `chatted` event.
+4. As the server host, open `:addoncommands` and press **Map: load/resume**
+   (or run `/command map`). Every action also has its own button: **Map:
+   status**, **stop**, **clear**, **go to map**, **place here**, **original
+   position**, **debug**, **diagnose**, **ungroup**. The combined button also
+   takes a typed action: `/command map status`, `stop`, `clear`, `goto <id>`,
+   `here`, `original`, `debug`, `diagnose`, `ungroup`. Whether a real host
+   shows all ten registrations is unverified. The older `!mapload` chat command
+   only works on hosts that provide the undocumented `chatted` event.
 
    **`/command map debug` intentionally throws an error** to print its stats
    in the Server Addons log/window (`"error" called (parts a of a ...)`). That
