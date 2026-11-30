@@ -1987,6 +1987,7 @@ class HelperTests(unittest.TestCase):
                 ):
                     yield
 
+    @unittest.skipUnless(os.name == "posix", "the executable bit is POSIX-specific")
     def test_bundled_bot_dirs_restores_the_executable_bit(self):
         # PyInstaller unpacks bundled data read-only and can strip the
         # executable bit; a non-executable bot fails at launch, and the GUI
