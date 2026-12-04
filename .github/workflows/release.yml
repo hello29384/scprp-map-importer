@@ -50,7 +50,7 @@ jobs:
           else
             cp "target/${{ matrix.target }}/release/bot" "dist/${{ matrix.asset }}"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -144,7 +144,7 @@ jobs:
             "bot: bot.exe"|"bot: bot") ;;
             *) echo "::error::the executable cannot find its bundled bot"; exit 1 ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: build/desktop/${{ matrix.asset }}
